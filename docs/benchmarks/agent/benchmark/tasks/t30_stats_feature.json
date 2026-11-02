@@ -1,0 +1,22 @@
+{
+  "id": "t30_stats_feature",
+  "fixture": "stats_feature",
+  "prompt": "The stats package returns wrong summaries: stdev is always zero and rolling_mean drops the final window. Implement population standard deviation and full-window rolling means. Keep the public API and tests unchanged.",
+  "acceptance": ["python -m unittest discover -s tests -v"],
+  "setup": [],
+  "allowed_files": ["stats/core.py", "stats/window.py"],
+  "sandbox_image": "bountygrid-bench:py313",
+  "hidden_cases": [
+    {"module": "stats.api", "func": "stdev", "args": [[1, 3]], "expect": 1.0},
+    {"module": "stats.api", "func": "stdev", "args": [[5]], "expect": 0.0},
+    {"module": "stats.api", "func": "stdev", "args": [[]], "expect": 0.0},
+    {"module": "stats.api", "func": "rolling_mean", "args": [[1, 2], 2], "expect": [1.5]},
+    {"module": "stats.api", "func": "rolling_mean", "args": [[1, 2, 3], 5], "expect": []},
+    {"module": "stats.api", "func": "summary", "args": [[2, 4, 4, 4, 5, 5, 7, 9]], "expect": {"mean": 5.0, "median": 4.5, "stdev": 2.0, "n": 8}}
+  ],
+  "max_steps": 60,
+  "timeout_s": 120,
+  "expected_baseline": "fail",
+  "category": "multi_file",
+  "context_band": "medium"
+}

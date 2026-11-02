@@ -10,7 +10,7 @@ reproduce a run lives in this directory; no external checkout is required.
 benchmark/
   fixtures/           10 self-contained projects (calc, textutil, inventory,
                       gocalc, counter, window, paging, ringbuf, reporting)
-  tasks/              t01..t27 task definitions (prompt, acceptance, allowed files)
+  tasks/              t01..t31 task definitions (prompt, acceptance, allowed files)
   solutions/          oracle patch per task, used only to validate the pipeline
 runner/
   run_task.py         copy fixture -> agent -> acceptance -> JSONL record
@@ -130,6 +130,31 @@ hidden in 6 steps. See
 [`summary-2026-11-02-v2.md`](summary-2026-11-02-v2.md) section 8 for the
 full table.
 
+## Hard suite (2026-11-02)
+
+Four tasks add repository-level, hidden-checked work:
+
+| Task | Target | Steps |
+|---|---|---|
+| `t28_inventory_multifile` | store and report layers must agree; 6 hidden cases | 40 |
+| `t29_invoice_rounding` | round tax once at the invoice layer; 4 hidden cases | 30 |
+| `t30_stats_feature` | population stdev + full-window rolling means across core/window/report; 6 hidden cases | 60 |
+| `t31_concurrent_queue` | restore capacity and thread safety; hidden 8-thread stress | 40 |
+
+All four carry `sandbox_image` and hidden cases. The agent container never
+mounts `/probe`; the expected values stay on the host. Controls: oracle passes
+public + hidden, mock fails, and each baseline control is valid.
+
+Run them on the Strata IQ3_S baseline with:
+
+```powershell
+$adapter = 'python -I -X utf8 runner\agent_openai_tools.py --workdir {workdir} --prompt-env BENCH_PROMPT --base-url http://127.0.0.1:8080/v1 --model qwen3.8-flash-next-iq3_s --max-steps 60'
+python -I -X utf8 runner\run_task.py --tasks t28_inventory_multifile t29_invoice_rounding t30_stats_feature t31_concurrent_queue --arm external --sandbox docker --agent-backend adapter --agent-cmd "$adapter"
+```
+
+The hidden probe is pure call I/O; source hidden-test injection is still
+future work. Design rationale and sources: [`hard-suite-2026-11-02.md`](hard-suite-2026-11-02.md).
+
 ## Harness fixes (2026-11-02)
 
 - **Split success metrics.** `run_task.py` now records `functional_pass`,
@@ -205,7 +230,7 @@ Build the image once:
 docker build -f runner/sandbox/Dockerfile.bench -t bountygrid-bench:py313 runner/sandbox
 ```
 
-`t01_calc_fix` and `t26_money_rounding` declare `sandbox_image` in this phase.
+`t01_calc_fix`, `t26_money_rounding`, `t28_inventory_multifile`, `t29_invoice_rounding`, `t30_stats_feature` and `t31_concurrent_queue` declare `sandbox_image` in this phase.
 The other tasks fail closed under the default; run them with `--sandbox none`
 until they get images. `--agent-backend adapter` is required for `agent_trust=TRUSTED_ADAPTER`
 and `sandbox_container` matching; the default `external` is recorded
@@ -229,8 +254,8 @@ Fixed data: `runs/schema-fixed.jsonl`, `runs/schema-fixed-summary.json`,
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
 $env:CGO_ENABLED='1'          # required for go test -race
-python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm oracle --repeat 1 --sandbox none --out $env:TEMP\oracle.jsonl   # 27/27
-python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm mock   --repeat 1 --sandbox none --out $env:TEMP\mock.jsonl     # 0/27
+python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm oracle --repeat 1 --sandbox none --out $env:TEMP\oracle.jsonl   # 31/31
+python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm mock   --repeat 1 --sandbox none --out $env:TEMP\mock.jsonl     # 0/31
 ```
 
 ## Run the paired study

@@ -1,0 +1,17 @@
+{
+  "id": "t31_concurrent_queue",
+  "fixture": "concurrent_queue",
+  "prompt": "BoundedQueue ignores its capacity and is not thread-safe: concurrent producers and consumers can corrupt the list. Keep the public API (put raises Full, get raises Empty, qsize) and make it safe. The hidden stress test checks capacity, consumed count and errors.",
+  "acceptance": ["python -m unittest discover -s tests -v"],
+  "setup": [],
+  "allowed_files": ["queue_lib/queue.py"],
+  "sandbox_image": "bountygrid-bench:py313",
+  "hidden_cases": [
+    {"module": "queue_lib.api", "func": "stress_check", "args": [], "expect": {"ok": true}}
+  ],
+  "max_steps": 40,
+  "timeout_s": 120,
+  "expected_baseline": "fail",
+  "category": "concurrency",
+  "context_band": "medium"
+}
