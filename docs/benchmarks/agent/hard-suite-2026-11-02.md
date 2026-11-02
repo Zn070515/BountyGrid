@@ -24,6 +24,7 @@ that remain.
 | `t29_invoice_rounding` | Round once at the invoice layer, not per line + 4 hidden cases | The obvious fix at the wrong layer passes some cases and fails multi-line and negative invoices. |
 | `t30_stats_feature` | Stub `stdev` + off-by-one rolling window across `core`/`window`/`report` + 6 hidden cases, 60 steps | Requires a multi-file feature, not a one-line patch; budget pressure is real. |
 | `t31_concurrent_queue` | Capacity check plus a hidden 8-thread stress | A single-thread fix passes the visible tests; the hidden stress checks capacity, consumed items and errors. |
+| `t32_fast_pairs` | Missed adjacent pairs plus a quadratic scan; hidden test file mounted only at acceptance | The visible tests catch the missing pairs; the hidden test requires the exact count for 30k values in under two seconds. |
 
 Controls for each task:
 
@@ -33,11 +34,26 @@ Controls for each task:
 - **Hidden probe** runs only in the acceptance container; the agent container
   never mounts `/probe`, and `expect` values never leave the host.
 
+## Results (Strata IQ3_S, 2026-11-02)
+
+| Task | on | off |
+|---|---|---|
+| t28_inventory_multifile | success, 14 steps / 55.7 s | success, 5 / 12.0 s |
+| t29_invoice_rounding | success, 12 / 45.1 s | success, 5 / 10.7 s |
+| t30_stats_feature | success, 7 / 18.4 s | success, 5 / 11.9 s |
+| t31_concurrent_queue | success, 13 / 80.2 s | success, 28 / 49.4 s |
+| t32_fast_pairs | success, 20 / 114.9 s | success, 29 / 46.8 s |
+
+All 10 runs had `functional_pass`, `hidden.pass` and `STOPPED_NORMALLY`.
+IQ3_S therefore still solves this tier; the suite is not yet discriminating
+for this model. t31/t32 also show the off mode spending more steps than on.
+
 ## What is still missing
 
-1. **Source hidden tests.** The probe only covers pure function calls. A
-   repository-level task with hidden test files mounted only at acceptance is
-   the next step; the current note's limitation remains.
+1. **Repository-level source hidden tests.** t32 now mounts a hidden test file
+   (`benchmark/hidden/<task>`) only in the acceptance container; t28–t31 still
+   use the pure-call probe. Wiring source tests into the multi-file tasks is
+   the next step.
 2. **Explicit PASS_TO_PASS sets.** Visible tests guard some regressions, but
    we do not name a P2P set in the task JSON.
 3. **Long-horizon and performance tasks.** A 100+ line, four-file feature and

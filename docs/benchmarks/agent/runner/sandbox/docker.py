@@ -33,6 +33,7 @@ class ExecResult:
 class AcceptanceResult:
     commands: list[ExecResult]
     probe: ExecResult | None
+    hidden: list[ExecResult] = dataclasses.field(default_factory=list)
 
 
 def _host_uid():
@@ -167,6 +168,24 @@ class DockerSandbox:
         ]
         return args
 
+    def hidden_args(self, command, timeout_s, hidden_dir):
+        """Acceptance command with the hidden tests mounted read-only."""
+        return [
+            self.docker_bin, "run", "--rm",
+            *self.common_args(),
+            "-v", f"{self.work}:/work:rw",
+            *self._git_args(),
+            "-v", f"{hidden_dir}:/hidden:ro",
+            "-w", "/work",
+            "-e", "HOME=/tmp",
+            "-e", "PYTHONIOENCODING=utf-8",
+            "-e", "GIT_OPTIONAL_LOCKS=0",
+            "-e", "PYTHONPATH=/work",
+            self.image,
+            "sh", "-c",
+            f"timeout -s KILL {int(timeout_s)} sh -c {shlex.quote(command)}",
+        ]
+
     def probe_args(self, probe):
         return [
             self.docker_bin, "run", "--rm", "-i",
@@ -190,7 +209,8 @@ class DockerSandbox:
     def exec(self, argv, timeout_s):
         return _run(self.exec_args(argv, timeout_s), int(timeout_s) + 30)
 
-    def run_acceptance(self, commands, probe, probe_input, timeout_s=120):
+    def run_acceptance(self, commands, probe, probe_input, hidden_commands=None,
+                       hidden_dir=None, timeout_s=120):
         results = [
             _run(self.acceptance_args(command, timeout_s, probe=None), timeout_s + 30)
             for command in commands
@@ -199,7 +219,13 @@ class DockerSandbox:
         if probe is not None:
             probe_result = _run(self.probe_args(probe), timeout_s + 30,
                                 input_text=probe_input or "[]")
-        return AcceptanceResult(results, probe_result)
+        hidden_results = []
+        if hidden_commands and hidden_dir is not None:
+            hidden_results = [
+                _run(self.hidden_args(command, timeout_s, hidden_dir), timeout_s + 30)
+                for command in hidden_commands
+            ]
+        return AcceptanceResult(results, probe_result, hidden_results)
 
     def stop(self):
         result = _run([self.docker_bin, "rm", "-f", self.name], 60)

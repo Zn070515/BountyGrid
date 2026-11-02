@@ -181,6 +181,14 @@ class DockerArgsTests(unittest.TestCase):
         self.assertNotIn("probe.py", " ".join(args))
         self.assertNotIn("-i", args)
 
+    def test_hidden_args_mount_the_fixture_read_only(self):
+        hidden = self.work / "hidden"
+        hidden.mkdir()
+        args = self.sandbox.hidden_args("python /hidden/test.py", 60, hidden)
+        self.assertIn(f"{hidden}:/hidden:ro", " ".join(args))
+        self.assertNotIn("/hidden:ro", " ".join(
+            self.sandbox.acceptance_args("python -m unittest", 60)))
+
     def test_exec_wraps_with_timeout(self):
         args = self.sandbox.exec_args(["python", "-m", "pytest"], 30)
         self.assertEqual(args[-7:],
@@ -352,11 +360,13 @@ class FakeSandbox:
     def exec(self, argv, timeout_s):
         return ExecResult(0, "", "")
 
-    def run_acceptance(self, commands, probe, probe_input, timeout_s=120):
+    def run_acceptance(self, commands, probe, probe_input, hidden_commands=None,
+                       hidden_dir=None, timeout_s=120):
         fixed = "a + b" in (self.work / "calc" / "ops.py").read_text(encoding="utf-8")
         code = 0 if fixed else 1
         return AcceptanceResult([ExecResult(code, "", "") for _ in commands],
-                                ExecResult(0, "__PROBE_RESULT__[]", "") if probe else None)
+                                ExecResult(0, "__PROBE_RESULT__[]", "") if probe else None,
+                                [])
 
     def stop(self):
         self.stopped = True

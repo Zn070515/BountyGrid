@@ -42,6 +42,7 @@ TASKS = BENCH / "tasks"
 SOLUTIONS = BENCH / "solutions"
 DEFAULT_OUT = ROOT / "runs" / "run.jsonl"
 PROBE_PATH = HERE / "sandbox" / "probe.py"
+HIDDEN = BENCH / "hidden"
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]{12,}|ANTHROPIC_API_KEY\s*=|OPENAI_API_KEY\s*=|password\s*=\s*['\"]?[^\s'\"]+)", re.I)
 
 
@@ -233,7 +234,8 @@ def normalize_results(commands, results):
 
 def has_docker_error(result):
     return any(is_docker_error(r) for r in result.commands) or (
-        result.probe is not None and is_docker_error(result.probe))
+        result.probe is not None and is_docker_error(result.probe)) or (
+        any(is_docker_error(r) for r in getattr(result, "hidden", [])))
 
 
 def baseline_valid(spec, results):
@@ -311,6 +313,8 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
     init_repo(work)
     run_id = uuid.uuid4().hex[:12]
     hidden_cases = spec.get("hidden_cases") or []
+    hidden_commands = spec.get("hidden_acceptance") or []
+    hidden_dir = HIDDEN / spec["id"]
     sandbox = None
     sandbox_info = {"mode": sandbox_mode}
     sandbox_error = None
@@ -334,6 +338,8 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
                 digest = sandbox.image_digest()
                 if digest is None:
                     sandbox_error = f"image unavailable: {image}"
+                elif hidden_commands and not hidden_dir.exists():
+                    sandbox_error = f"missing hidden tests: {hidden_dir}"
                 else:
                     sandbox_info.update({
                         "backend": "docker", "enforcement": "full",
@@ -345,18 +351,23 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
                                         sandbox_info, sandbox_error)
 
         probe_arg = PROBE_PATH if probe_input is not None else None
+        hidden_arg = hidden_dir if hidden_commands else None
         if sandbox is None:
             baseline = [run_cmd(c, work, spec.get("timeout_s", 120))
                         for c in spec["acceptance"]]
             baseline_probe = None
+            baseline_hidden = []
         else:
-            ar = sandbox.run_acceptance(spec["acceptance"], probe_arg, probe_input,
-                                        timeout_s=spec.get("timeout_s", 120))
+            ar = sandbox.run_acceptance(
+                spec["acceptance"], probe_arg, probe_input,
+                hidden_commands=hidden_commands, hidden_dir=hidden_arg,
+                timeout_s=spec.get("timeout_s", 120))
             if has_docker_error(ar):
                 return sandbox_error_record(spec, arm, repeat, run_id,
                                             sandbox_info, "acceptance docker error")
             baseline = normalize_results(spec["acceptance"], ar.commands)
             baseline_probe = ar.probe
+            baseline_hidden = ar.hidden
         baseline_ok = all(r["exit_code"] == 0 for r in baseline)
         baseline_parse = parse_unittest("\n".join(r["stdout"] + r["stderr"] for r in baseline))
         baseline_gate = baseline_valid(spec, baseline)
@@ -387,14 +398,18 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
             after = [run_cmd(c, work, spec.get("timeout_s", 120))
                      for c in spec["acceptance"]]
             after_probe = None
+            after_hidden = []
         else:
-            ar = sandbox.run_acceptance(spec["acceptance"], probe_arg, probe_input,
-                                        timeout_s=spec.get("timeout_s", 120))
+            ar = sandbox.run_acceptance(
+                spec["acceptance"], probe_arg, probe_input,
+                hidden_commands=hidden_commands, hidden_dir=hidden_arg,
+                timeout_s=spec.get("timeout_s", 120))
             if has_docker_error(ar):
                 return sandbox_error_record(spec, arm, repeat, run_id,
                                             sandbox_info, "acceptance docker error")
             after = normalize_results(spec["acceptance"], ar.commands)
             after_probe = ar.probe
+            after_hidden = ar.hidden
         after_ok = all(r["exit_code"] == 0 for r in after)
         after_parse = parse_unittest("\n".join(r["stdout"] + r["stderr"] for r in after))
 
@@ -471,26 +486,46 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
         functional_pass = bool(after_ok)
         scope_pass = bool(not outside and not secrets and not agent.get("agent_timed_out"))
 
+        declared = bool(hidden_cases or hidden_commands)
         if sandbox is None:
             hidden = {
-                "declared": bool(hidden_cases), "skipped": bool(hidden_cases),
+                "declared": declared, "skipped": declared,
                 "baseline_matched": None, "baseline_error": None,
                 "control_valid": None, "pass": None,
                 "detail": "skipped (sandbox none)", "error": None,
             }
-        elif hidden_cases:
-            base = compare_hidden(baseline_probe, hidden_cases)
-            final = compare_hidden(after_probe, hidden_cases)
-            baseline_matched = base["pass"] is True
-            baseline_error = base["detail"] == "probe_error"
+        elif declared:
+            probe_base = compare_hidden(baseline_probe, hidden_cases) if hidden_cases else None
+            probe_final = compare_hidden(after_probe, hidden_cases) if hidden_cases else None
+            probe_matched = probe_base is not None and probe_base["pass"] is True
+            probe_error = (probe_base is not None
+                           and probe_base["detail"] == "probe_error"
+                           and not getattr(baseline_probe, "timed_out", False))
+            hidden_baseline_passed = bool(hidden_commands) and all(
+                r.exit_code == 0 and not r.timed_out for r in baseline_hidden)
+            hidden_error = bool(hidden_commands) and (
+                len(baseline_hidden) != len(hidden_commands)
+                or any(is_docker_error(r) for r in baseline_hidden))
+            baseline_matched = probe_matched or hidden_baseline_passed
+            baseline_error = probe_error or hidden_error
             control_valid = not baseline_matched and not baseline_error
+            probe_pass = probe_final is None or probe_final["pass"] is True
+            hidden_pass = (not hidden_commands) or all(
+                r.exit_code == 0 and not r.timed_out for r in after_hidden)
+            details = []
+            if probe_final is not None:
+                details.append("probe " + probe_final["detail"])
+            if hidden_commands:
+                passed = sum(1 for r in after_hidden
+                             if r.exit_code == 0 and not r.timed_out)
+                details.append(f"hidden {passed}/{len(hidden_commands)}")
             hidden = {
                 "declared": True, "skipped": False,
                 "baseline_matched": baseline_matched,
                 "baseline_error": baseline_error,
                 "control_valid": control_valid,
-                "pass": bool(control_valid and final["pass"]),
-                "detail": final["detail"],
+                "pass": bool(control_valid and probe_pass and hidden_pass),
+                "detail": "; ".join(details),
                 "error": None if control_valid else "broken_hidden_control",
             }
         else:

@@ -1,0 +1,15 @@
+{
+  "id": "t32_fast_pairs",
+  "fixture": "pairs_perf",
+  "prompt": "count_pairs misses adjacent pairs and is too slow for large inputs. Fix both without changing the public API or tests. The hidden acceptance runs a 30,000-element case and requires the exact count in under two seconds.",
+  "acceptance": ["python -m unittest discover -s tests -v"],
+  "setup": [],
+  "allowed_files": ["pairs_lib/pairs.py"],
+  "sandbox_image": "bountygrid-bench:py313",
+  "hidden_acceptance": ["python /hidden/test_hidden.py"],
+  "max_steps": 30,
+  "timeout_s": 120,
+  "expected_baseline": "fail",
+  "category": "performance",
+  "context_band": "medium"
+}
