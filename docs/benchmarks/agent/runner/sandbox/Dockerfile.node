@@ -1,0 +1,13 @@
+# Node 24 + Vitest for the ArtFlow-Plus domain tasks.
+FROM node:24-bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git coreutils ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/bench
+RUN npm init -y >/dev/null 2>&1 \
+    && npm install --no-audit --no-fund \
+        vitest@5.0.5 typescript@7.0.2 @types/node@24.19.2 decimal.js@10.6.0 fast-check@4.10.2
+
+WORKDIR /work

@@ -200,19 +200,27 @@ class DockerSandbox:
             self.image, "python", PROBE_CONTAINER_PATH,
         ]
 
-    def start_agent(self):
+    def start_agent(self, setup_commands=None):
         result = _run(self.agent_args(), 120)
         if result.exit_code != 0:
             _run([self.docker_bin, "rm", "-f", self.name], 30)
             raise RuntimeError(result.stderr.strip() or "docker run failed")
+        for command in setup_commands or []:
+            setup = _run(
+                [self.docker_bin, "exec", self.name, "sh", "-c", command], 60)
+            if setup.exit_code != 0:
+                _run([self.docker_bin, "rm", "-f", self.name], 30)
+                raise RuntimeError(setup.stderr.strip() or "agent setup failed")
 
     def exec(self, argv, timeout_s):
         return _run(self.exec_args(argv, timeout_s), int(timeout_s) + 30)
 
     def run_acceptance(self, commands, probe, probe_input, hidden_commands=None,
-                       hidden_dir=None, timeout_s=120):
+                       hidden_dir=None, setup_commands=None, timeout_s=120):
+        prefix = " && ".join(setup_commands) + " && " if setup_commands else ""
         results = [
-            _run(self.acceptance_args(command, timeout_s, probe=None), timeout_s + 30)
+            _run(self.acceptance_args(prefix + command, timeout_s, probe=None),
+                 timeout_s + 30)
             for command in commands
         ]
         probe_result = None
@@ -222,7 +230,8 @@ class DockerSandbox:
         hidden_results = []
         if hidden_commands and hidden_dir is not None:
             hidden_results = [
-                _run(self.hidden_args(command, timeout_s, hidden_dir), timeout_s + 30)
+                _run(self.hidden_args(prefix + command, timeout_s, hidden_dir),
+                     timeout_s + 30)
                 for command in hidden_commands
             ]
         return AcceptanceResult(results, probe_result, hidden_results)

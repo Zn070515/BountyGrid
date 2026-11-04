@@ -10,7 +10,7 @@ reproduce a run lives in this directory; no external checkout is required.
 benchmark/
   fixtures/           10 self-contained projects (calc, textutil, inventory,
                       gocalc, counter, window, paging, ringbuf, reporting)
-  tasks/              t01..t32 task definitions (prompt, acceptance, allowed files)
+  tasks/              t01..t33 task definitions (prompt, acceptance, allowed files)
   solutions/          oracle patch per task, used only to validate the pipeline
 runner/
   run_task.py         copy fixture -> agent -> acceptance -> JSONL record
@@ -141,8 +141,10 @@ Four tasks add repository-level, hidden-checked work:
 | `t30_stats_feature` | population stdev + full-window rolling means across core/window/report; 6 hidden cases | 60 |
 | `t31_concurrent_queue` | restore capacity and thread safety; hidden 8-thread stress | 40 |
 | `t32_fast_pairs` | miss adjacent pairs + quadratic scan; hidden test file requires 30k elements in <2 s | 30 |
+| `t33_grouping_capability` | real ArtFlow-Plus domain capability `fe97375`; hidden Vitest suite; Node 24 | 60 |
 
-All four carry `sandbox_image` and hidden cases. The agent container never
+All five carry `sandbox_image` and hidden checks. `t33` is the first Node/Vitest
+task; the other four use the Python probe or hidden test files. The agent container never
 mounts `/probe`; the expected values stay on the host. Controls: oracle passes
 public + hidden, mock fails, and each baseline control is valid.
 
@@ -150,7 +152,7 @@ Run them on the Strata IQ3_S baseline with:
 
 ```powershell
 $adapter = 'python -I -X utf8 runner\agent_openai_tools.py --workdir {workdir} --prompt-env BENCH_PROMPT --base-url http://127.0.0.1:8080/v1 --model qwen3.8-flash-next-iq3_s --max-steps 60'
-python -I -X utf8 runner\run_task.py --tasks t28_inventory_multifile t29_invoice_rounding t30_stats_feature t31_concurrent_queue t32_fast_pairs --arm external --sandbox docker --agent-backend adapter --agent-cmd "$adapter"
+python -I -X utf8 runner\run_task.py --tasks t28_inventory_multifile t29_invoice_rounding t30_stats_feature t31_concurrent_queue t32_fast_pairs t33_grouping_capability --arm external --sandbox docker --agent-backend adapter --agent-cmd "$adapter"
 ```
 
 The hidden probe is pure call I/O; source hidden-test injection is still
@@ -233,9 +235,13 @@ Build the image once:
 
 ```bash
 docker build -f runner/sandbox/Dockerfile.bench -t bountygrid-bench:py313 runner/sandbox
+docker build -f runner/sandbox/Dockerfile.node -t bountygrid-bench:node24 runner/sandbox
 ```
 
-`t01_calc_fix`, `t26_money_rounding`, `t28_inventory_multifile`, `t29_invoice_rounding`, `t30_stats_feature`, `t31_concurrent_queue` and `t32_fast_pairs` declare `sandbox_image` in this phase.
+`t01_calc_fix`, `t26_money_rounding`, `t28_inventory_multifile`,
+`t29_invoice_rounding`, `t30_stats_feature`, `t31_concurrent_queue`,
+`t32_fast_pairs` and `t33_grouping_capability` declare `sandbox_image` in this
+phase. `t33` uses `bountygrid-bench:node24`; the others use the Python image.
 The other tasks fail closed under the default; run them with `--sandbox none`
 until they get images. `--agent-backend adapter` is required for `agent_trust=TRUSTED_ADAPTER`
 and `sandbox_container` matching; the default `external` is recorded
@@ -254,13 +260,28 @@ Fixed data: `runs/schema-fixed.jsonl`, `runs/schema-fixed-summary.json`,
 `runs/longdepth-fixed.jsonl`, `runs/longdepth-summary.json`
 (`longdepth-summary-v1.json` is the pre-fix summary).
 
+## Resource prerequisites
+
+This machine runs Strata and Docker Desktop on the same GPU/RAM:
+
+- Docker Desktop on WSL2 is capped by `%USERPROFILE%\.wslconfig`
+  (`memory=12GB`). Start Docker Desktop only for a benchmark run and stop it
+  afterwards; do not leave it resident.
+- One model at a time. Strata at 128k context uses about 23 GB of a 24 GB GPU;
+  the remaining headroom is small. Long-context tasks such as `t33` may still
+  return model API errors under that pressure. Lower the context to 64k if
+  this happens.
+- Before a run check `nvidia-smi` and free RAM; run one container/model at a
+  time. The benchmark's per-container limit is `--memory 2g`.
+
 ## Validate the pipeline
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
 $env:CGO_ENABLED='1'          # required for go test -race
-python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm oracle --repeat 1 --sandbox none --out $env:TEMP\oracle.jsonl   # 32/32
-python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm mock   --repeat 1 --sandbox none --out $env:TEMP\mock.jsonl     # 0/32
+python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm oracle --repeat 1 --sandbox none --out $env:TEMP\oracle.jsonl   # 32/33; t33 is Node-only
+python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --all --arm mock   --repeat 1 --sandbox none --out $env:TEMP\mock.jsonl     # 0/33
+python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --tasks t33_grouping_capability --arm oracle --sandbox docker --out $env:TEMP\t33-oracle.jsonl
 ```
 
 ## Run the paired study

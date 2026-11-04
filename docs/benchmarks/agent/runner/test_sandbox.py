@@ -230,6 +230,19 @@ class DockerLifecycleTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.sandbox.start_agent()
 
+    def test_start_agent_runs_setup_commands(self):
+        calls = []
+
+        def fake_run(argv, timeout_s, input_text=None):
+            calls.append(argv)
+            return ExecResult(0, "", "")
+
+        with mock.patch("sandbox.docker._run", side_effect=fake_run):
+            self.sandbox.start_agent(
+                setup_commands=["ln -s /opt/bench/node_modules node_modules"])
+        self.assertTrue(any("exec" in argv and "ln -s" in " ".join(argv)
+                            for argv in calls))
+
     def test_exec_marks_timeouts(self):
         with mock.patch("sandbox.docker._run",
                         return_value=ExecResult(None, "", "", True)):
@@ -255,6 +268,20 @@ class DockerLifecycleTests(unittest.TestCase):
         with mock.patch("sandbox.docker._run",
                         return_value=ExecResult(0, self.sandbox.name, "")):
             self.assertEqual(self.sandbox.stop().exit_code, 0)
+
+    def test_run_acceptance_prefixes_setup(self):
+        calls = []
+
+        def fake_run(argv, timeout_s, input_text=None):
+            calls.append(argv)
+            return ExecResult(0, "", "")
+
+        with mock.patch("sandbox.docker._run", side_effect=fake_run):
+            self.sandbox.run_acceptance(
+                ["echo hi"], None, None,
+                setup_commands=["ln -s /opt/bench/node_modules node_modules"])
+        self.assertIn("ln -s /opt/bench/node_modules node_modules && echo hi",
+                      " ".join(calls[0]))
 
     def test_stop_treats_an_already_removed_container_as_success(self):
         with mock.patch("sandbox.docker._run", return_value=ExecResult(
@@ -354,14 +381,15 @@ class FakeSandbox:
         self.stopped = False
         self.stop_result = ExecResult(0, self.name, "")
 
-    def start_agent(self):
+    def start_agent(self, setup_commands=None):
         self.started = True
+        self.setup_commands = list(setup_commands or [])
 
     def exec(self, argv, timeout_s):
         return ExecResult(0, "", "")
 
     def run_acceptance(self, commands, probe, probe_input, hidden_commands=None,
-                       hidden_dir=None, timeout_s=120):
+                       hidden_dir=None, setup_commands=None, timeout_s=120):
         fixed = "a + b" in (self.work / "calc" / "ops.py").read_text(encoding="utf-8")
         code = 0 if fixed else 1
         return AcceptanceResult([ExecResult(code, "", "") for _ in commands],

@@ -25,6 +25,7 @@ that remain.
 | `t30_stats_feature` | Stub `stdev` + off-by-one rolling window across `core`/`window`/`report` + 6 hidden cases, 60 steps | Requires a multi-file feature, not a one-line patch; budget pressure is real. |
 | `t31_concurrent_queue` | Capacity check plus a hidden 8-thread stress | A single-thread fix passes the visible tests; the hidden stress checks capacity, consumed items and errors. |
 | `t32_fast_pairs` | Missed adjacent pairs plus a quadratic scan; hidden test file mounted only at acceptance | The visible tests catch the missing pairs; the hidden test requires the exact count for 30k values in under two seconds. |
+| `t33_grouping_capability` | Real ArtFlow-Plus `fe97375` domain feature; hidden Vitest suite; Node 24 | The agent sees the real design spec and a smoke test, not the 11-case hidden suite; it must implement the capability, compiler, manifest and partition rules from scratch. |
 
 Controls for each task:
 
@@ -48,12 +49,18 @@ All 10 runs had `functional_pass`, `hidden.pass` and `STOPPED_NORMALLY`.
 IQ3_S therefore still solves this tier; the suite is not yet discriminating
 for this model. t31/t32 also show the off mode spending more steps than on.
 
+`t33` is the first real ArtFlow-Plus domain task and the first Node/Vitest
+task. Its oracle/mock controls pass (hidden 1/1 vs 0/1), but the IQ3_S run
+is pending: with Strata at 128k context the GPU is at 23.2/24.5 GB and the
+long-context runs returned model API errors (`TOOL_ERROR`), not task results.
+Rerun it after the resource settings are stable.
+
 ## What is still missing
 
-1. **Repository-level source hidden tests.** t32 now mounts a hidden test file
-   (`benchmark/hidden/<task>`) only in the acceptance container; t28–t31 still
-   use the pure-call probe. Wiring source tests into the multi-file tasks is
-   the next step.
+1. **Repository-level source hidden tests.** t32 and t33 mount hidden test
+   files (`benchmark/hidden/<task>`) only in the acceptance container; t28–t31
+   still use the pure-call probe. Wiring source tests into the multi-file tasks
+   is the next step.
 2. **Explicit PASS_TO_PASS sets.** Visible tests guard some regressions, but
    we do not name a P2P set in the task JSON.
 3. **Long-horizon and performance tasks.** A 100+ line, four-file feature and

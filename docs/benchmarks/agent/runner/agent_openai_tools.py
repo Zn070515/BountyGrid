@@ -100,7 +100,7 @@ INTERNAL_LIST = {"dir", "ls", "Get-ChildItem"}
 INTERNAL_READ = {"type", "cat"}
 
 LIST_LIMIT = 300
-SKIP_NAMES = {"__pycache__", ".git", ".pytest_cache"}
+SKIP_NAMES = {"__pycache__", ".git", ".pytest_cache", "node_modules"}
 
 # Flags that write outside the expected artifacts. Checked per argv token.
 FORBIDDEN_FLAGS = {
@@ -179,6 +179,14 @@ def check_command(cmd):
         if token.startswith("-") and forbidden_flag(token):
             return None, f"flag not allowed: {token}"
     exe = argv[0].lower()
+    if exe == "npx":
+        if len(argv) >= 3 and argv[1] == "vitest" and argv[2] == "run":
+            return argv, None
+        return None, "only 'npx vitest run' is allowed"
+    if exe.endswith("node_modules/.bin/vitest"):
+        if len(argv) >= 2 and argv[1] == "run":
+            return argv, None
+        return None, "only 'vitest run' is allowed"
     if exe in INTERNAL_LIST or exe in INTERNAL_READ:
         flags = [a for a in argv[1:] if a.startswith("-") or a.startswith("/")]
         if flags:

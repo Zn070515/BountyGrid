@@ -89,6 +89,21 @@ class CheckCommandTests(unittest.TestCase):
     def test_allows_find_without_write_flags(self):
         self.assertAllowed("find . -name '*.py'")
 
+    # --- Node test runner for the ArtFlow-Plus domain task ------------------
+
+    def test_allows_npx_vitest_run(self):
+        self.assertEqual(self.assertAllowed("npx vitest run"),
+                         ["npx", "vitest", "run"])
+
+    def test_allows_relative_vitest_run(self):
+        self.assertAllowed("./node_modules/.bin/vitest run")
+
+    def test_rejects_vitest_without_run(self):
+        self.assertDenied("./node_modules/.bin/vitest")
+
+    def test_rejects_arbitrary_npx(self):
+        self.assertDenied("npx left-pad")
+
     # --- read-only tools must stay inside the worktree ----------------------
 
     def test_rejects_read_outside_workdir(self):

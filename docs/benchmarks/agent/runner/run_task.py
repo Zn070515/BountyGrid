@@ -315,6 +315,7 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
     hidden_cases = spec.get("hidden_cases") or []
     hidden_commands = spec.get("hidden_acceptance") or []
     hidden_dir = HIDDEN / spec["id"]
+    setup_commands = spec.get("setup") or []
     sandbox = None
     sandbox_info = {"mode": sandbox_mode}
     sandbox_error = None
@@ -361,6 +362,7 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
             ar = sandbox.run_acceptance(
                 spec["acceptance"], probe_arg, probe_input,
                 hidden_commands=hidden_commands, hidden_dir=hidden_arg,
+                setup_commands=setup_commands,
                 timeout_s=spec.get("timeout_s", 120))
             if has_docker_error(ar):
                 return sandbox_error_record(spec, arm, repeat, run_id,
@@ -375,7 +377,7 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
         try:
             if sandbox is not None and arm == "external":
                 try:
-                    sandbox.start_agent()
+                    sandbox.start_agent(setup_commands=setup_commands)
                     started = True
                 except Exception as exc:
                     sandbox_error = f"start_agent: {exc}"
@@ -403,6 +405,7 @@ def run_one(spec, arm, agent_cmd, repeat, agent_max_steps=0, sandbox_mode="none"
             ar = sandbox.run_acceptance(
                 spec["acceptance"], probe_arg, probe_input,
                 hidden_commands=hidden_commands, hidden_dir=hidden_arg,
+                setup_commands=setup_commands,
                 timeout_s=spec.get("timeout_s", 120))
             if has_docker_error(ar):
                 return sandbox_error_record(spec, arm, repeat, run_id,

@@ -1,0 +1,15 @@
+{
+  "id": "t33_grouping_capability",
+  "fixture": "artflow_domain_grouping",
+  "prompt": "Implement the ArtFlow-Plus grouping capability described in SPEC.md and API.md. Export the listed names from src/index.ts and add the grouping error codes. Keep the public suite green; a hidden Vitest suite checks the manifest and every partition rule.",
+  "acceptance": ["./node_modules/.bin/vitest run"],
+  "setup": ["[ -e node_modules ] || cp -a /opt/bench/node_modules node_modules"],
+  "allowed_files": ["src/capabilities/grouping.ts", "src/errors.ts", "src/index.ts"],
+  "sandbox_image": "bountygrid-bench:node24",
+  "hidden_acceptance": ["mkdir -p .bench && cp /hidden/grouping.test.ts .bench/grouping.hidden.test.ts && ./node_modules/.bin/vitest run .bench/grouping.hidden.test.ts; status=$?; rm -rf .bench; exit $status"],
+  "max_steps": 60,
+  "timeout_s": 180,
+  "expected_baseline": "fail",
+  "category": "feature",
+  "context_band": "high"
+}
