@@ -1,0 +1,15 @@
+{
+  "id": "t34_vote_ranking",
+  "fixture": "artflow_domain_publishing",
+  "prompt": "Implement the ArtFlow-Plus publishing vote-result ranking and decouple publishing from competition, following API.md. Keep the public suite green; a hidden Vitest suite checks ranking, validation, composition and the manifest.",
+  "acceptance": ["./node_modules/.bin/vitest run"],
+  "setup": ["[ -e node_modules ] || cp -a /opt/bench/node_modules node_modules"],
+  "allowed_files": ["src/capabilities/publishing.ts"],
+  "sandbox_image": "bountygrid-bench:node24",
+  "hidden_acceptance": ["mkdir -p .bench && cp /hidden/publishing.test.ts .bench/publishing.hidden.test.ts && ./node_modules/.bin/vitest run .bench/publishing.hidden.test.ts; status=$?; rm -rf .bench; exit $status"],
+  "max_steps": 40,
+  "timeout_s": 180,
+  "expected_baseline": "pass",
+  "category": "feature",
+  "context_band": "high"
+}

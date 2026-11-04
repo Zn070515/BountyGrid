@@ -26,6 +26,7 @@ that remain.
 | `t31_concurrent_queue` | Capacity check plus a hidden 8-thread stress | A single-thread fix passes the visible tests; the hidden stress checks capacity, consumed items and errors. |
 | `t32_fast_pairs` | Missed adjacent pairs plus a quadratic scan; hidden test file mounted only at acceptance | The visible tests catch the missing pairs; the hidden test requires the exact count for 30k values in under two seconds. |
 | `t33_grouping_capability` | Real ArtFlow-Plus `fe97375` domain feature; hidden Vitest suite; Node 24 | The agent sees the real design spec and a smoke test, not the 11-case hidden suite; it must implement the capability, compiler, manifest and partition rules from scratch. |
+| `t34_vote_ranking` | Real ArtFlow-Plus `ac8a7cb` publishing feature; hidden Vitest suite; Node 24 | The agent must add vote-result ranking with shared ranks, decouple publishing from competition, and extend the manifest; the hidden suite covers ranking, validation and composition. |
 
 Controls for each task:
 
@@ -49,11 +50,12 @@ All 10 runs had `functional_pass`, `hidden.pass` and `STOPPED_NORMALLY`.
 IQ3_S therefore still solves this tier; the suite is not yet discriminating
 for this model. t31/t32 also show the off mode spending more steps than on.
 
-`t33` is the first real ArtFlow-Plus domain task and the first Node/Vitest
-task. Its oracle/mock controls pass (hidden 1/1 vs 0/1), but the IQ3_S run
-is pending: with Strata at 128k context the GPU is at 23.2/24.5 GB and the
-long-context runs returned model API errors (`TOOL_ERROR`), not task results.
-Rerun it after the resource settings are stable.
+`t33` and `t34` are the first real ArtFlow-Plus domain tasks and the first
+Node/Vitest tasks. Their oracle/mock controls pass (hidden 1/1 vs 0/1), but
+the IQ3_S runs are pending: with Strata at 128k context the GPU is at
+23.2/24.5 GB and the long-context t33 runs returned model API errors
+(`TOOL_ERROR`), not task results. Rerun them after the resource settings are
+stable or with a 64k context.
 
 ## What is still missing
 
