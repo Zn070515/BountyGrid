@@ -173,3 +173,14 @@ func TestBuildRequestURLHandlesBareAndURLTargets(t *testing.T) {
 		t.Fatal("unsupported URL scheme accepted")
 	}
 }
+
+func TestTruncateUTF8DoesNotSplitRunes(t *testing.T) {
+	s := "abc你好"
+	cut := truncateUTF8(s, 5) // 5 bytes lands inside 你
+	if cut != "abc" {
+		t.Fatalf("cut = %q, want abc", cut)
+	}
+	if got := truncateUTF8(s, len(s)); got != s {
+		t.Fatalf("full = %q", got)
+	}
+}

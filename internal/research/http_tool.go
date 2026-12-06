@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zn070515/BountyGrid/internal/domain"
 	"github.com/Zn070515/BountyGrid/internal/harness"
@@ -159,7 +160,7 @@ func (t *HTTPTool) Execute(ctx context.Context, tc harness.ToolContext) (harness
 	}
 	truncated := int64(len(body)) > t.maxResponse
 	if truncated {
-		body = body[:t.maxResponse]
+		body = []byte(truncateUTF8(string(body), int(t.maxResponse)))
 	}
 	evID := domain.EvidenceID("")
 	if t.recorder != nil {
@@ -174,10 +175,7 @@ func (t *HTTPTool) Execute(ctx context.Context, tc harness.ToolContext) (harness
 		}
 		evID = id
 	}
-	preview := string(body)
-	if len(preview) > 2048 {
-		preview = preview[:2048]
-	}
+	preview := truncateUTF8(string(body), 2048)
 	out := fmt.Sprintf("status=%d\ncontent_type=%s\nlength=%d\ntruncated=%v\nurl=%s\nbody_preview:\n%s",
 		resp.StatusCode, resp.Header.Get("Content-Type"), len(body), truncated, rawURL, preview)
 	var evidence []domain.EvidenceID
@@ -210,6 +208,17 @@ func (t *HTTPTool) reserve(ctx context.Context) error {
 	return nil
 }
 
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 func sanitizeHeaders(in map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(in))
 	for rawName, value := range in {
@@ -218,7 +227,7 @@ func sanitizeHeaders(in map[string]string) (map[string]string, error) {
 			return nil, fmt.Errorf("research: invalid request header")
 		}
 		switch strings.ToLower(name) {
-		case "accept", "content-type", "user-agent":
+		case "accept", "content-type", "user-agent", "x-csrf-token":
 			out[name] = value
 		default:
 			return nil, fmt.Errorf("research: header %q is not allowed", name)

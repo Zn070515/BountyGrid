@@ -76,3 +76,16 @@ func TestSecurityHeaders(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+func TestParseReconHeaders(t *testing.T) {
+	h, err := parseReconHeader("X-CSRF-TOKEN: abc=;Content-Type: application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h["X-CSRF-TOKEN"] != "abc=" || h["Content-Type"] != "application/json" {
+		t.Fatalf("headers = %v", h)
+	}
+	if _, err := parseReconHeader("no-colon"); err == nil {
+		t.Fatal("invalid header accepted")
+	}
+}

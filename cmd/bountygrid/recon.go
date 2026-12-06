@@ -30,6 +30,10 @@ type reconOptions struct {
 	RawDir         string
 	Paths          string
 	MaxAssets      int
+	AssetID        string
+	Method         string
+	Body           string
+	Header         string
 	Timeout        time.Duration
 }
 
@@ -42,6 +46,10 @@ func parseReconOptions(args []string) (reconOptions, error) {
 	fs.StringVar(&o.RawDir, "raw-dir", ".evidence", "root of captured redacted evidence")
 	fs.StringVar(&o.Paths, "paths", "/robots.txt,/sitemap.xml,/.well-known/security.txt", "comma-separated fixed paths (no scanning)")
 	fs.IntVar(&o.MaxAssets, "max-assets", 0, "maximum engagement assets to visit (0 = all)")
+	fs.StringVar(&o.AssetID, "asset", "", "only use this engagement asset id")
+	fs.StringVar(&o.Method, "method", "GET", "HTTP method (GET or POST)")
+	fs.StringVar(&o.Body, "body", "", "request body for POST")
+	fs.StringVar(&o.Header, "header", "", "extra headers, Name: Value; Name2: Value2")
 	fs.DurationVar(&o.Timeout, "timeout", 10*time.Minute, "overall command timeout")
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -58,7 +66,38 @@ func parseReconOptions(args []string) (reconOptions, error) {
 	if o.MaxAssets < 0 {
 		return o, errors.New("recon: -max-assets must not be negative")
 	}
+	o.Method = strings.ToUpper(strings.TrimSpace(o.Method))
+	if o.Method != "GET" && o.Method != "POST" {
+		return o, fmt.Errorf("recon: method %q is not allowed", o.Method)
+	}
+	if o.Method == "GET" && o.Body != "" {
+		return o, errors.New("recon: GET must not carry a body")
+	}
+	if _, err := parseReconHeader(o.Header); err != nil {
+		return o, err
+	}
 	return o, nil
+}
+
+func parseReconHeader(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, part := range strings.Split(raw, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		sep := strings.IndexAny(part, ":=")
+		if sep <= 0 {
+			return nil, fmt.Errorf("recon: invalid header %q", part)
+		}
+		name := strings.TrimSpace(part[:sep])
+		value := strings.TrimSpace(part[sep+1:])
+		if name == "" || strings.ContainsAny(name, "\r\n") || strings.ContainsAny(value, "\r\n") {
+			return nil, fmt.Errorf("recon: invalid header %q", part)
+		}
+		out[name] = value
+	}
+	return out, nil
 }
 
 type reconForm struct {
@@ -78,6 +117,7 @@ type reconResult struct {
 	ScriptHosts     []string        `json:"script_hosts,omitempty"`
 	Forms           []reconForm     `json:"forms,omitempty"`
 	SecurityHeaders map[string]bool `json:"security_headers,omitempty"`
+	BodyPreview     string          `json:"body_preview,omitempty"`
 	Error           string          `json:"error,omitempty"`
 }
 
@@ -165,18 +205,39 @@ func runRecon(ctx context.Context, args []string) error {
 	if opts.MaxAssets > 0 && len(assetIDs) > opts.MaxAssets {
 		assetIDs = assetIDs[:opts.MaxAssets]
 	}
+	if opts.AssetID != "" {
+		if _, ok := assets[domain.AssetID(opts.AssetID)]; !ok {
+			return fmt.Errorf("recon: -asset %s is not in the engagement", opts.AssetID)
+		}
+		assetIDs = []domain.AssetID{domain.AssetID(opts.AssetID)}
+	}
+	extraHeaders, err := parseReconHeader(opts.Header)
+	if err != nil {
+		return err
+	}
 	out := reconOutput{Program: string(program.ID), EngageID: string(engagement.ID)}
 	now := time.Now().UTC()
 	for _, assetID := range assetIDs {
 		for _, path := range paths {
-			params, _ := json.Marshal(map[string]string{"method": "GET", "path": path})
+			paramMap := map[string]any{"method": opts.Method, "path": path}
+			if opts.Body != "" {
+				paramMap["body"] = opts.Body
+			}
+			if len(extraHeaders) > 0 {
+				paramMap["headers"] = extraHeaders
+			}
+			params, _ := json.Marshal(paramMap)
+			keySeed := []string{"recon", string(engagement.ID), string(assetID), path}
+			if opts.Method == "POST" {
+				keySeed = append(keySeed, fmt.Sprint(now.UnixNano()))
+			}
 			req := domain.ActionRequest{
-				ID:        reliability.StableID("recon", string(engagement.ID), string(assetID), path, fmt.Sprint(now.UnixNano())),
+				ID:        reliability.StableID("recon", append(keySeed, fmt.Sprint(now.UnixNano()))...),
 				Actor:     domain.ActorRef{Kind: domain.ActorHarness, ID: "recon"},
 				AccountID: engagement.AccountID, ProgramID: program.ID,
-				AssetID: &assetID, Action: domain.ActionActiveHTTP, Method: "GET",
-				Parameters: params, Purpose: "read-only recon", RequestedAt: now,
-				IdempotencyKey: reliability.StableID("recon", string(engagement.ID), string(assetID), path),
+				AssetID: &assetID, Action: domain.ActionActiveHTTP, Method: opts.Method,
+				Parameters: params, Purpose: "bounded recon probe", RequestedAt: now,
+				IdempotencyKey: reliability.StableID(keySeed[0], keySeed[1:]...),
 			}
 			decision, result, err := h.Execute(ctx, "http_request", gateway.EvaluateInput{
 				Request: req, Engagement: engagement, Now: now,
@@ -196,6 +257,13 @@ func runRecon(ctx context.Context, args []string) error {
 					raw, rerr := readAnalyzeRaw(ev.RawRef, mustAbs(opts.RawDir))
 					if rerr == nil {
 						enrichRecon(&row, raw)
+						if opts.Method == "POST" {
+							_, body := parseEvidencePayload(raw)
+							if len(body) > 400 {
+								body = body[:400]
+							}
+							row.BodyPreview = body
+						}
 					}
 				}
 			}
