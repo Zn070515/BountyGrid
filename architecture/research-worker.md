@@ -124,6 +124,11 @@ bountygrid research `
   把 `Verification` 持久化，然后在**第一个成功步骤**后附加一次
   `VERIFIED_FACT`。没有通过 `VERIFIED` 的验证不会 promotion。
 - 输出是 `{session_id,state,stop,steps,tokens_used,revision}`。
+- `bountygrid analyze -program <id> -evidence <ids> -raw-dir .evidence` 是只读候选
+  分析：读取已捕获的 Evidence（可同时给 scope/rules 证据）和真实 scope 资产，
+  调用本地模型产出 `candidates[]` 假设（title/asset_id/evidence_ref/hypothesis/
+  severity/confidence/missing_evidence），**不发任何新请求，也不产生 finding**。
+  它只用于人审前的线索整理。
 ```
 
 `Authorization`、`Evidence`、`AccountID` 不冻结在 `Config` 里：它们有有效期和
