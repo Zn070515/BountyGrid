@@ -280,16 +280,18 @@ func parseCandidateAnalysis(content string, program domain.Program) ([]candidate
 			rejected = append(rejected, rejectedCandidate{Title: c.Title, AssetID: c.AssetID, Reason: "no concrete host in the candidate"})
 			continue
 		}
-		var outside []string
+		var inside, outside []string
 		for _, host := range c.MentionedHosts {
-			if program.Scope.CheckAsset(domain.Asset{Value: host, InScope: true}) != domain.ScopeMatchIncluded {
+			if program.Scope.CheckAsset(domain.Asset{Value: host, InScope: true}) == domain.ScopeMatchIncluded {
+				inside = append(inside, host)
+			} else {
 				outside = append(outside, host)
 			}
 		}
-		if len(outside) > 0 {
+		if len(inside) == 0 {
 			rejected = append(rejected, rejectedCandidate{
 				Title: c.Title, AssetID: c.AssetID,
-				Reason: "out-of-scope host: " + strings.Join(outside, ", "), Hosts: c.MentionedHosts,
+				Reason: "no in-scope host: " + strings.Join(outside, ", "), Hosts: c.MentionedHosts,
 			})
 			continue
 		}

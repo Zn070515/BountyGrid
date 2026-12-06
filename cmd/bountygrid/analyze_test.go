@@ -68,7 +68,7 @@ func TestParseCandidateAnalysisRejectsOutOfScopeHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(candidates) != 0 || len(rejected) != 1 || !strings.Contains(rejected[0].Reason, "out-of-scope host") {
+	if len(candidates) != 0 || len(rejected) != 1 || !strings.Contains(rejected[0].Reason, "no in-scope host") {
 		t.Fatalf("candidates=%+v rejected=%+v", candidates, rejected)
 	}
 }
@@ -120,5 +120,16 @@ func TestMentionedHostsCoversGenericTLDsAndIPs(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing host %s in %v", h, hosts)
 		}
+	}
+}
+
+func TestParseCandidateAnalysisKeepsInScopeCandidateWithThirdPartyHosts(t *testing.T) {
+	content := `{"candidates":[{"title":"CSP","asset_id":"jlc-asset-www","hypothesis":"www.jlc.com CSP allows unsafe-inline and loads o.alicdn.com","why_suspicious":"weak script policy","confidence":0.4}]}`
+	candidates, rejected, err := parseCandidateAnalysis(content, analyzeProgram())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || len(rejected) != 0 {
+		t.Fatalf("candidates=%+v rejected=%+v", candidates, rejected)
 	}
 }
