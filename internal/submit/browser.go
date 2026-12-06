@@ -49,7 +49,7 @@ func (s *VulboxSubmitter) Submit(ctx context.Context, req Request) (Result, erro
 	fields := req.Report.Fields
 	for _, key := range []string{"title", "asset_url", "summary", "steps", "remediation", "severity"} {
 		if strings.TrimSpace(fields[key]) == "" {
-			return Result{}, fmt.Errorf("submit: approved report is missing %s", key)
+			return Result{}, fmt.Errorf("%w: approved report is missing %s", ErrNotSent, key)
 		}
 	}
 	if err := s.Page.Open(ctx, s.SubmitURL); err != nil {
@@ -59,11 +59,11 @@ func (s *VulboxSubmitter) Submit(ctx context.Context, req Request) (Result, erro
 		return Result{}, fmt.Errorf("%w: wait submit form: %v", ErrNotSent, err)
 	}
 	if err := s.fill(ctx, fields); err != nil {
-		return Result{}, err
+		return Result{}, fmt.Errorf("%w: %v", ErrNotSent, err)
 	}
 	if len(req.Report.Attachments) > 0 {
 		if err := s.Page.Upload(ctx, "input[type=file]", req.Report.Attachments); err != nil {
-			return Result{}, fmt.Errorf("submit: upload attachments: %w", err)
+			return Result{}, fmt.Errorf("%w: upload attachments: %v", ErrNotSent, err)
 		}
 	}
 	now := s.Now
@@ -75,10 +75,10 @@ func (s *VulboxSubmitter) Submit(ctx context.Context, req Request) (Result, erro
 		return Result{Receipt: shot, Status: "REHEARSAL", DryRun: true}, nil
 	}
 	if !s.AgreementApproved {
-		return Result{}, fmt.Errorf("submit: real Vulbox submission requires an explicit platform-agreement attestation")
+		return Result{}, fmt.Errorf("%w: real Vulbox submission requires an explicit platform-agreement attestation", ErrNotSent)
 	}
 	if err := s.evalOK(ctx, agreementScript()); err != nil {
-		return Result{}, fmt.Errorf("submit: accept platform agreement: %w", err)
+		return Result{}, fmt.Errorf("%w: accept platform agreement: %v", ErrNotSent, err)
 	}
 	if err := s.evalOK(ctx, submitClickScript()); err != nil {
 		// The click may have reached the platform; this is AMBIGUOUS, never

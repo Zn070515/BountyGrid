@@ -2,6 +2,7 @@ package submit
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -142,4 +143,22 @@ func TestVulboxSubmitterRejectsMissingVulnType(t *testing.T) {
 	if _, err := s.Submit(context.Background(), req); err == nil {
 		t.Fatal("missing vuln type accepted")
 	}
+}
+
+func TestVulboxSubmitterPreSubmitFailureIsNotSent(t *testing.T) {
+	page := &missingFieldPage{}
+	s := &VulboxSubmitter{
+		Page: page, SubmitURL: "https://user.vulbox.com/management/submit/3277",
+		Rehearsal: true,
+	}
+	_, err := s.Submit(context.Background(), vulboxRequest())
+	if !errors.Is(err, ErrNotSent) {
+		t.Fatalf("err = %v, want ErrNotSent", err)
+	}
+}
+
+type missingFieldPage struct{ fakePage }
+
+func (p *missingFieldPage) Eval(context.Context, string) ([]byte, error) {
+	return []byte("missing:register_bug_title"), nil
 }

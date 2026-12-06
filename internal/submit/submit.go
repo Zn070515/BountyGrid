@@ -92,7 +92,6 @@ func submissionIntentToken() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-
 func (DryRunSubmitter) Submit(ctx context.Context, req Request) (Result, error) {
 	return Result{
 		Receipt: fmt.Sprintf("dry-run/%s/%s", req.Report.ID, req.Decision.ID),
@@ -308,7 +307,12 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 	}
 	if result.Receipt == "" || result.Status == "" {
 		perr := fmt.Errorf("%w: submitter returned no receipt/status", ErrPlatformSubmit)
-		if !drySubmitter {
+		if drySubmitter {
+			// A rehearsal never reached the platform; do not leave the report
+			// locked behind a PENDING intent for the reservation TTL.
+			_ = s.store.ReleaseSubmissionIntent(context.WithoutCancel(ctx), draft.ID, ownerToken)
+			keepIntent = false
+		} else {
 			if merr := s.store.MarkSubmissionIntentAmbiguous(ctx, draft.ID, ownerToken); merr != nil {
 				perr = errors.Join(perr, fmt.Errorf("submit: mark intent ambiguous: %w", merr))
 			}
