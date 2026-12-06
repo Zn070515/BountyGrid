@@ -42,6 +42,9 @@ Thumbs.db
 # Local-only reviewer notes (not published)
 /docs/advices/
 
+# Research session checkpoints (durable local state)
+.research-sessions/
+
 # Python bytecode from benchmark scripts
 __pycache__/
 *.pyc
