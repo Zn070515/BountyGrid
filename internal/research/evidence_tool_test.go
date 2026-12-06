@@ -61,10 +61,13 @@ func TestEvidenceToolReadsAllowedEvidence(t *testing.T) {
 	if len(res.Evidence) != 1 || res.Evidence[0] != "ev-1" {
 		t.Fatalf("evidence = %v", res.Evidence)
 	}
-	for _, want := range []string{"evidence=ev-1", "page_title=P1", "api.example.invalid"} {
+	for _, want := range []string{"evidence_ref=", "page_title=P1", "api.example.invalid"} {
 		if !strings.Contains(res.Output, want) {
 			t.Fatalf("output missing %q: %s", want, res.Output)
 		}
+	}
+	if strings.Contains(res.Output, "evidence=ev-1") {
+		t.Fatalf("raw evidence ID leaked into the redacted observation output: %s", res.Output)
 	}
 }
 

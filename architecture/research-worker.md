@@ -34,7 +34,7 @@
 | `worker.go` | `Config`、`RunInput`、`Worker`、`Run`：组装 `Loop` 与 checkpoint；`GoalReached` 默认 `VerifiedFactGoal()` |
 | `executor.go` | `HarnessExecutor`：`ActionProposal` → `harness.Execute` → `Observation` |
 | `promote.go` | `PromotingExecutor`：把已存在的 `domain.Verification` + durable receipts 转成 `VERIFIED_FACT` 附加到 observation；不自行验证 |
-| `evidence_tool.go` | `EvidenceTool`：读取 `sync` 已抓取、已脱敏、且在当前 program allowlist 内的 Evidence；路径限制在 raw root，内容再次脱敏并截断 |
+| `evidence_tool.go` | `EvidenceTool`：读取 `sync` 已抓取、已脱敏、且在当前 program allowlist 内的 Evidence；路径限制在 raw root，内容再次脱敏并截断；输出短哈希 `evidence_ref` 而非原始 ID（原始 ID 在 `ToolResult.Evidence`，避免 Observation 整体脱敏把 19 位时间戳替换掉） |
 | `worker_test.go` | `MaxSteps`、`GoalReached`、无效配置、nil session 的循环测试 |
 | `executor_test.go` | ALLOW、DENY、未知工具、idempotency key 的单测 |
 | `promote_test.go` | VERIFIED/非 VERIFIED、source 拒绝、回执缺失、执行错误的单测 |
