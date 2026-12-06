@@ -161,6 +161,20 @@ func (c *Client) GetTitle(ctx context.Context) (string, error) {
 	return string(out), nil
 }
 
+// Upload sets files on a file input. It is used only by the human-approved
+// submission adapter; the model and harness never receive this client.
+func (c *Client) Upload(ctx context.Context, selector string, files []string) error {
+	if strings.TrimSpace(selector) == "" {
+		return fmt.Errorf("sidecar: upload selector is empty")
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("sidecar: upload file list is empty")
+	}
+	args := append([]string{"upload", selector}, files...)
+	_, err := c.run(ctx, "", false, args...)
+	return err
+}
+
 func (c *Client) Screenshot(ctx context.Context, path string) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("sidecar: screenshot path is empty")

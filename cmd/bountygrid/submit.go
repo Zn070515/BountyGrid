@@ -14,6 +14,7 @@ import (
 	"github.com/Zn070515/BountyGrid/internal/gateway"
 	"github.com/Zn070515/BountyGrid/internal/policy"
 	"github.com/Zn070515/BountyGrid/internal/report"
+	"github.com/Zn070515/BountyGrid/internal/sidecar"
 	"github.com/Zn070515/BountyGrid/internal/store/postgres"
 	"github.com/Zn070515/BountyGrid/internal/submit"
 )
@@ -26,6 +27,16 @@ type submitOptions struct {
 	PrintBinding    bool
 	AttachmentsRoot string
 	RulesFile       string
+
+	BrowserSubmit     bool
+	SubmitURL         string
+	Rehearsal         bool
+	RealSubmit        bool
+	AgreementApproved bool
+	Session           string
+	ScreenshotDir     string
+	Timeout           time.Duration
+	MinInterval       time.Duration
 }
 
 // approvalFile is the JSON shape for a human approval. domain.HumanApproval has
@@ -73,6 +84,15 @@ func parseSubmitOptions(args []string) (submitOptions, error) {
 	fs.BoolVar(&o.PrintBinding, "print-binding", false, "print the request_id/parameters_hash an approval must bind")
 	fs.StringVar(&o.AttachmentsRoot, "attachments-root", "", "root for re-verifying approved attachment hashes")
 	fs.StringVar(&o.RulesFile, "rules", "", "optional JSON rule-set overlay")
+	fs.BoolVar(&o.BrowserSubmit, "browser-submit", false, "fill the Vulbox submit form in the logged-in browser session")
+	fs.StringVar(&o.SubmitURL, "submit-url", "", "Vulbox submit form URL (e.g. https://user.vulbox.com/management/submit/3277)")
+	fs.BoolVar(&o.Rehearsal, "rehearsal", true, "fill and screenshot but do not click the final submit button")
+	fs.BoolVar(&o.RealSubmit, "real-submit", false, "click the final submit button (requires -agreement-approved)")
+	fs.BoolVar(&o.AgreementApproved, "agreement-approved", false, "human approval attests the platform user agreement")
+	fs.StringVar(&o.Session, "session", "vbprobe", "agent-browser session for Vulbox")
+	fs.StringVar(&o.ScreenshotDir, "screenshot-dir", ".research-sessions/submissions", "directory for submission screenshots")
+	fs.DurationVar(&o.Timeout, "timeout", 60*time.Second, "per-browser-command timeout")
+	fs.DurationVar(&o.MinInterval, "min-interval", 2*time.Second, "minimum spacing between browser commands")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -84,6 +104,20 @@ func parseSubmitOptions(args []string) (submitOptions, error) {
 	}
 	if o.ReportID == "" || o.AccountID == "" || o.Approval == "" {
 		return o, errors.New("submit: -report, -account and -approval are required")
+	}
+	if o.BrowserSubmit && o.SubmitURL == "" {
+		return o, errors.New("submit: -browser-submit requires -submit-url")
+	}
+	if o.RealSubmit {
+		if !o.BrowserSubmit {
+			return o, errors.New("submit: -real-submit requires -browser-submit")
+		}
+		if !o.AgreementApproved {
+			return o, errors.New("submit: -real-submit requires -agreement-approved")
+		}
+		o.Rehearsal = false
+	} else {
+		o.Rehearsal = true
 	}
 	return o, nil
 }
@@ -125,8 +159,22 @@ func runSubmit(ctx context.Context, args []string) error {
 		return err
 	}
 	gate := gateway.New(repo, policy.NewEngineWithRules(rs), postgres.NewAuditStore(pool), postgres.NewPostgresApprovalLedger(pool))
+	var submitter submit.Submitter = submit.DryRunSubmitter{}
+	if opts.BrowserSubmit {
+		client, err := sidecar.NewClient(sidecar.Config{
+			Session: opts.Session, Timeout: opts.Timeout, MinInterval: opts.MinInterval,
+		})
+		if err != nil {
+			return err
+		}
+		submitter = &submit.VulboxSubmitter{
+			Page: client, SubmitURL: opts.SubmitURL,
+			Rehearsal: opts.Rehearsal, AgreementApproved: opts.AgreementApproved,
+			ScreenshotDir: opts.ScreenshotDir,
+		}
+	}
 	svc, err := submit.New(submit.Options{
-		Store: repo, Gate: gate, Submitter: submit.DryRunSubmitter{},
+		Store: repo, Gate: gate, Submitter: submitter,
 		Auditor:         postgres.NewAuditStore(pool),
 		AttachmentsRoot: opts.AttachmentsRoot,
 	})
