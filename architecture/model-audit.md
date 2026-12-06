@@ -225,5 +225,24 @@ Anthropic 的 `refusal` 原样保留。`ModelResponse.Usable()` 另行判断响�
 `-thinking auto|on|off`、`-thinking-budget N`、`-temperature T`，输出包含
 `stop_reason`/`truncated`/`usable`。
 
+`-sampling-profile generic|qwen4`（或 `BOUNTYGRID_MODEL_SAMPLING_PROFILE`）是一个
+可选的模型家族请求档位。`qwen4`（Qwen4-35B-A3B）在 thinking 时补 temperature 1.0 /
+top_p 0.95 / top_k 20，在 non-thinking 时补 temperature 0.7 / top_p 0.8 / top_k 20 /
+presence_penalty 1.5，并发送 `reasoning_effort:"none"`；显式 `-temperature` 优先。
+该档位只影响 OpenAI 格式，Anthropic Provider 忽略它。
+
+`-context-band auto|interactive|batch` 是延迟预算：`interactive` 默认把
+input+output 限制在 32768 token（可在 `Router.Options.InteractiveContextTokens`
+调整），超限的 Provider 在发送前被排除；`batch` 只受 Provider 自己的
+`MaxContextTokens` 约束。该限制按字符/4 保守估算，不是质量判断。
+
+`ModelResponse.Outcome()` 把响应分为 `ANSWERED`/`REFUSED`/`EMPTY`/`TRUNCATED`；
+OpenAI 响应解析 `reasoning_content` 与 `completion_tokens_details.reasoning_tokens`，
+`content_filter`/`refusal` 停止原因记为 `REFUSED`。`LooksLikeRefusal()` 还识别短的
+自然语言拒答（如 “I can't provide…” / “我不能提供…”）——这是保守启发式，只用于
+分类与重述，不是安全判定；被识别为拒答的响应不算 `Usable()`。
+`Usable()` 仍是“有非空、未截断、非拒答内容”的严格判断；`COMPLETED` 只表示传输
+完成，不表示回答可用。
+
 `loopback.NewProvider` 统一了两个 Provider 的名称、模型名、价格与 token 上限校验，
 消息格式包只保留请求/响应映射，避免两种格式的校验漂移。

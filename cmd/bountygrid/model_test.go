@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"github.com/Zn070515/BountyGrid/internal/model"
 )
 
 func TestBuildModelPlanSensitiveUsesLocalOnly(t *testing.T) {
@@ -223,5 +225,28 @@ func TestParseModelOptionsAPIKeyEnvUnset(t *testing.T) {
 		"-prompt", "hi", "-api-key-env", "BOUNTYGRID_TEST_KEY",
 	}); err == nil {
 		t.Fatal("an empty api key env should fail")
+	}
+}
+
+func TestParseModelOptionsSamplingProfileAndContextBand(t *testing.T) {
+	base := []string{
+		"-call", "-endpoint", "http://127.0.0.1:8080/v1", "-provider-model", "m", "-prompt", "hi",
+	}
+	opts, err := parseModelOptions(append(append([]string{}, base...),
+		"-sampling-profile", "qwen4", "-context-band", "interactive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.SamplingProfile != "qwen4" || opts.ContextBand != "interactive" {
+		t.Fatalf("opts = %+v", opts)
+	}
+	if got := contextBandValue(opts.ContextBand); got != model.BandInteractive {
+		t.Fatalf("context band = %q", got)
+	}
+	if _, err := parseModelOptions(append(append([]string{}, base...), "-sampling-profile", "qwen9")); err == nil {
+		t.Fatal("unknown sampling profile accepted")
+	}
+	if _, err := parseModelOptions(append(append([]string{}, base...), "-context-band", "huge")); err == nil {
+		t.Fatal("unknown context band accepted")
 	}
 }

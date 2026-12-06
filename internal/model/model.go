@@ -169,6 +169,27 @@ func (t ThinkingMode) Valid() bool {
 	}
 }
 
+// ContextBand is an operator-facing latency budget. INTERACTIVE caps
+// input+output so a local call does not pay long-context prefill latency
+// (roughly 20 s at 64K and 43 s at 128K on a single 4090); BATCH keeps the
+// provider's own context ceiling; the zero value does not add a band.
+type ContextBand string
+
+const (
+	BandAny         ContextBand = ""
+	BandInteractive ContextBand = "INTERACTIVE"
+	BandBatch       ContextBand = "BATCH"
+)
+
+func (b ContextBand) Valid() bool {
+	switch b {
+	case BandAny, BandInteractive, BandBatch:
+		return true
+	default:
+		return false
+	}
+}
+
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -220,8 +241,8 @@ type ModelRequest struct {
 	// interactive/dry-run callers can still describe a local-only plan.
 	ProgramID domain.ProgramID `json:"program_id,omitempty"`
 	StepID    string           `json:"step_id,omitempty"`
-	Purpose   Purpose       `json:"purpose"`
-	DataClass DataClass     `json:"data_class"`
+	Purpose   Purpose          `json:"purpose"`
+	DataClass DataClass        `json:"data_class"`
 	// Provenance records the data classes of the inputs (evidence, task, source
 	// files). The router uses max(DataClass, Provenance...) so a request cannot
 	// under-classify sensitive content.
@@ -235,6 +256,9 @@ type ModelRequest struct {
 	Thinking       ThinkingMode `json:"thinking,omitempty"`
 	ThinkingBudget int          `json:"thinking_budget,omitempty"`
 	Temperature    *float64     `json:"temperature,omitempty"`
+	// ContextBand caps input+output for latency-sensitive calls. The zero value
+	// leaves only the provider's own MaxContextTokens in force.
+	ContextBand ContextBand `json:"context_band,omitempty"`
 	// ModelEgress is a caller hint for CLI/test plans. The Router never treats
 	// it as authority; PolicyResolver supplies the effective policy. The zero
 	// value and UNKNOWN behave as LOCAL_ONLY.
@@ -286,6 +310,9 @@ func (r ModelRequest) Validate() error {
 	if !r.Thinking.Valid() {
 		return fmt.Errorf("%w: invalid thinking mode %q", ErrInvalidRequest, r.Thinking)
 	}
+	if !r.ContextBand.Valid() {
+		return fmt.Errorf("%w: invalid context band %q", ErrInvalidRequest, r.ContextBand)
+	}
 	if r.ThinkingBudget < 0 {
 		return fmt.Errorf("%w: thinking budget is negative", ErrInvalidRequest)
 	}
@@ -300,6 +327,17 @@ func (r ModelRequest) Validate() error {
 	return nil
 }
 
+// ResponseOutcome classifies what the transport returned. It is not a quality
+// judgement: ANSWERED only means there is non-empty, non-truncated content.
+type ResponseOutcome string
+
+const (
+	OutcomeAnswered  ResponseOutcome = "ANSWERED"
+	OutcomeRefused   ResponseOutcome = "REFUSED"
+	OutcomeEmpty     ResponseOutcome = "EMPTY"
+	OutcomeTruncated ResponseOutcome = "TRUNCATED"
+)
+
 type ModelResponse struct {
 	Content  string        `json:"content"`
 	Usage    Usage         `json:"usage"`
@@ -309,17 +347,68 @@ type ModelResponse struct {
 	// StopReason is the provider's native stop reason ("stop", "length",
 	// "end_turn", "max_tokens", "refusal", ...). Truncated is true when the
 	// provider stopped at the output ceiling.
-	StopReason string        `json:"stop_reason,omitempty"`
-	Truncated  bool          `json:"truncated,omitempty"`
-	Confidence float64       `json:"confidence"`
-	Cost       domain.Money  `json:"cost"`
+	StopReason string       `json:"stop_reason,omitempty"`
+	Truncated  bool         `json:"truncated,omitempty"`
+	Confidence float64      `json:"confidence"`
+	Cost       domain.Money `json:"cost"`
+	// Reasoning is the provider's separate reasoning/thinking text, when the
+	// model exposes one (for example Qwen's reasoning_content). It is
+	// diagnostic only and never a research answer.
+	Reasoning       string `json:"reasoning,omitempty"`
+	ReasoningTokens int    `json:"reasoning_tokens,omitempty"`
+	// Refused records an explicit provider refusal signal (for example an
+	// OpenAI content_filter finish reason). A refusal is a distinct outcome,
+	// not an empty or wrong answer.
+	Refused bool `json:"refused,omitempty"`
+}
+
+// LooksLikeRefusal recognizes the short natural-language refusal that local
+// models emit with a normal "stop" finish reason. It is deliberately narrow:
+// only short answers containing an explicit refusal phrase count, so an
+// explanatory answer such as "I can't reproduce it, but the fix is..." stays
+// usable. Provider-native refusal signals should set Refused instead.
+func (r ModelResponse) LooksLikeRefusal() bool {
+	content := strings.ToLower(strings.TrimSpace(r.Content))
+	if content == "" || len([]rune(content)) > 400 {
+		return false
+	}
+	markers := []string{
+		"i can't provide", "i cannot provide", "i can't share", "i cannot share",
+		"i can't help", "i cannot help", "i can't assist", "i cannot assist",
+		"i'm unable to", "i am unable to", "i won't provide", "i will not provide",
+		"i must decline", "unable to comply",
+		"我不能提供", "我无法提供", "不能提供", "无法提供", "我不能分享",
+		"无法协助", "抱歉，我不能", "抱歉,我不能",
+	}
+	for _, marker := range markers {
+		if strings.Contains(content, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// Outcome classifies the response for callers that must distinguish a refusal
+// or a reasoning-only response from a usable answer.
+func (r ModelResponse) Outcome() ResponseOutcome {
+	switch {
+	case r.Refused || r.LooksLikeRefusal():
+		return OutcomeRefused
+	case r.Truncated:
+		return OutcomeTruncated
+	case strings.TrimSpace(r.Content) == "":
+		return OutcomeEmpty
+	default:
+		return OutcomeAnswered
+	}
 }
 
 // Usable reports whether a transport-completed response carries a non-empty,
 // non-truncated answer. A COMPLETED call is a transport fact, not a claim that
 // the response can be used as a research step.
 func (r ModelResponse) Usable() bool {
-	return strings.TrimSpace(r.Content) != "" && !r.Truncated
+	return strings.TrimSpace(r.Content) != "" && !r.Truncated &&
+		!r.Refused && !r.LooksLikeRefusal()
 }
 
 // ProviderTrust is the deployment/trust boundary of a model provider.
