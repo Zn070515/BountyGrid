@@ -34,6 +34,7 @@
 | `worker.go` | `Config`、`RunInput`、`Worker`、`Run`：组装 `Loop` 与 checkpoint；`GoalReached` 默认 `VerifiedFactGoal()` |
 | `executor.go` | `HarnessExecutor`：`ActionProposal` → `harness.Execute` → `Observation` |
 | `promote.go` | `PromotingExecutor`：把已存在的 `domain.Verification` + durable receipts 转成 `VERIFIED_FACT` 附加到 observation；不自行验证 |
+| `evidence_tool.go` | `EvidenceTool`：读取 `sync` 已抓取、已脱敏、且在当前 program allowlist 内的 Evidence；路径限制在 raw root，内容再次脱敏并截断 |
 | `worker_test.go` | `MaxSteps`、`GoalReached`、无效配置、nil session 的循环测试 |
 | `executor_test.go` | ALLOW、DENY、未知工具、idempotency key 的单测 |
 | `promote_test.go` | VERIFIED/非 VERIFIED、source 拒绝、回执缺失、执行错误的单测 |
@@ -109,7 +110,11 @@ bountygrid research `
 - 不带 `-session` 时用 `-task`/`-program` 新建；checkpoint 写入
   `-sessions`（默认 `.research-sessions/`，已 gitignore）。带 `-session` 时从
   文件恢复。
-- `-evidence` 从 PostgreSQL 读取 Evidence 并生成 `EvidenceView`。
+- `-evidence` 从 PostgreSQL 读取 Evidence 并生成 `EvidenceView`。真实只读工具
+  `read_scope`/`view_rules` 使用同一批 Evidence：只接受 program/`-evidence`
+  allowlist 内的 ID，从 `-raw-dir`（默认 `.evidence`）读取已脱敏内容，再次脱敏
+  并截断；路径必须位于 raw root 内。**sidecar 不在 harness 内**：真实页面由
+  `sync` 在 harness 之外抓取并落 Evidence，工具只读已存证据。
 - `-promotion` 与 `bountygrid verify -file` 使用同一个 JSON 形状：命令先运行
   verifier（要求 Finding 已存在、receipt 与 AI-assisted human review 齐全），
   把 `Verification` 持久化，然后在**第一个成功步骤**后附加一次
@@ -159,6 +164,8 @@ func (e *HarnessExecutor) Execute(ctx context.Context, p reliability.ActionPropo
 - 数据类默认 `model.DataSensitive`；本地 provider 优先；远程升级仍需
   `PolicyResolver` 的显式 escalation。
 - 工具写入仍受 `ToolSpec.WritePaths`/`MaxWriteBytes` 与执行前 allowlist 约束。
+- 浏览器 sidecar 不进入 harness/模型边界：真实页面只由 `sync` 在外部抓取为
+  Evidence；`EvidenceTool` 只读 allowlist 内、已脱敏、raw-root 内的证据。
 - `VERIFIED_FACT` 只能由既有 promotion 产生；Executor 无权写入事实或验证。
 
 ## 7. 失败与停止

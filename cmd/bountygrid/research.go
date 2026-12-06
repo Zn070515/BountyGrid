@@ -43,6 +43,7 @@ type researchOptions struct {
 	Timeout        time.Duration
 	RulesFile      string
 	Workspace      string
+	RawDir         string
 }
 
 func parseResearchOptions(args []string) (researchOptions, error) {
@@ -68,6 +69,7 @@ func parseResearchOptions(args []string) (researchOptions, error) {
 	fs.DurationVar(&o.Timeout, "timeout", 120*time.Second, "per-model-call timeout")
 	fs.StringVar(&o.RulesFile, "rules", "", "optional JSON rule-set overlay")
 	fs.StringVar(&o.Workspace, "workspace", "", "directory root for file tools (os.Root-confined)")
+	fs.StringVar(&o.RawDir, "raw-dir", ".evidence", "root of already-captured redacted evidence from sync")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -176,6 +178,29 @@ func loadOrCreateResearchSession(store reliability.SessionStore, opts researchOp
 		return nil, err
 	}
 	return session, nil
+}
+
+func researchEvidenceIDs(program domain.Program, raw string) []domain.EvidenceID {
+	seen := make(map[domain.EvidenceID]struct{})
+	var out []domain.EvidenceID
+	add := func(id domain.EvidenceID) {
+		id = domain.EvidenceID(strings.TrimSpace(string(id)))
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, id := range program.Evidence {
+		add(id)
+	}
+	for _, id := range strings.Split(raw, ",") {
+		add(domain.EvidenceID(id))
+	}
+	return out
 }
 
 func loadEvidenceViews(ctx context.Context, repo *postgres.Repo, raw string) ([]reliability.EvidenceView, error) {
@@ -289,10 +314,43 @@ func runResearch(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	program, err := repo.GetProgram(ctx, programID)
+	if err != nil {
+		return fmt.Errorf("research: load program %s: %w", programID, err)
+	}
+	allowedEvidence := researchEvidenceIDs(program, opts.EvidenceIDs)
+	if len(allowedEvidence) == 0 {
+		return errors.New("research: no evidence IDs (run sync -persist or pass -evidence)")
+	}
+	reg := harness.NewRegistry()
+	for _, spec := range []struct {
+		name   string
+		action domain.Action
+	}{
+		{"read_scope", domain.ActionReadScope},
+		{"view_rules", domain.ActionViewRules},
+	} {
+		tool, err := research.NewEvidenceTool(research.EvidenceToolConfig{
+			Name: spec.name, Action: spec.action, Allowed: allowedEvidence,
+			Lookup: repo, RawRoot: opts.RawDir,
+		})
+		if err != nil {
+			return err
+		}
+		if err := reg.Register(tool); err != nil {
+			return err
+		}
+	}
+	if err := reg.Register(harness.ReadOnlyTool{
+		ToolName: "report_draft", Action: domain.ActionReportDraft,
+		Description: "local report draft",
+	}); err != nil {
+		return err
+	}
 	engine := policy.NewEngineWithRules(rules)
 	auditStore := postgres.NewAuditStore(pool)
 	g := gateway.New(repo, engine, auditStore, postgres.NewPostgresApprovalLedger(pool))
-	h := harness.New(harness.NewBuiltinRegistry(), g, auditStore, &harness.Sandbox{},
+	h := harness.New(reg, g, auditStore, &harness.Sandbox{},
 		&harness.Budget{MaxCost: domain.Money{Amount: opts.BudgetCNY, Currency: "CNY"}})
 	h.SetReceiptStore(repo)
 	h.SetBroker(capability.NewMemoryBroker(
