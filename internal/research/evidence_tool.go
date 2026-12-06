@@ -2,6 +2,8 @@ package research
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -116,8 +118,14 @@ func (t *EvidenceTool) Execute(ctx context.Context, tc harness.ToolContext) (har
 	if int64(len(redacted)) > t.maxBytes {
 		redacted = redacted[:t.maxBytes]
 	}
-	out := fmt.Sprintf("evidence=%s\nplatform=%s\nsource_type=%s\nurl=%s\npage_title=%s\ncaptured_at=%s\ncontent:\n%s",
-		ev.ID, ev.Platform, ev.SourceType, ev.URL, ev.PageTitle,
+	// The observation layer redacts the whole tool output. Evidence IDs from the
+	// adapters contain a 19-digit UnixNano suffix, which the bank-card pattern
+	// would replace. Emit a short content-addressed reference instead; the raw
+	// ID still travels in ToolResult.Evidence.
+	sum := sha256.Sum256([]byte(ev.ID))
+	ref := hex.EncodeToString(sum[:])[:12]
+	out := fmt.Sprintf("evidence_ref=%s\nplatform=%s\nsource_type=%s\nurl=%s\npage_title=%s\ncaptured_at=%s\ncontent:\n%s",
+		ref, ev.Platform, ev.SourceType, ev.URL, ev.PageTitle,
 		ev.CapturedAt.UTC().Format("2006-01-02T15:04:05Z"), redacted)
 	return harness.ToolResult{Output: out, Evidence: []domain.EvidenceID{ev.ID}}, nil
 }
