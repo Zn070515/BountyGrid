@@ -156,6 +156,7 @@ internal/httpapi/                # REST/SSE（如需要）
 | `capability.md` | CapabilityBroker、持久日配额、Grant 租约/任期/撤销 |
 | `reliability.md` | 小模型 ResearchSession、ContextCompiler、短程 planner、loop/stall detector |
 | `research-worker.md` | Research Worker 最小装配：Loop + ModelProposer + HarnessExecutor |
+| `engagement-authorization.md` | 受控主动测试的 engagement 授权、HTTP 工具与人工提交门 |
 | `opportunity-scheduler.md` | CompetitionSnapshot、期望收益/成本、调度 |
 | `harness-model-router.md` | 执行边界、ActionRequest、模型路由、Program model egress |
 | `model-audit.md` | ModelCall/ModelCallAttempt、cost roll-up、stable CallID |

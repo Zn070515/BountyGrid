@@ -439,3 +439,48 @@ func TestVerifiedFactGoal(t *testing.T) {
 		t.Fatal("verified fact did not satisfy the goal")
 	}
 }
+
+func TestRankProposalsSupportsMultiAssetAuthorization(t *testing.T) {
+	now := testNow
+	auth := Authorization{
+		AccountID: "acct-1", ProgramID: "prog-1",
+		AssetIDs:       []domain.AssetID{"a1", "a2"},
+		AllowedActions: []domain.Action{domain.ActionActiveHTTP},
+		ExpiresAt:      now.Add(time.Hour),
+	}
+	asset := func(id domain.AssetID) *domain.AssetID { return &id }
+	proposal := func(id domain.AssetID) ActionProposal {
+		return ActionProposal{
+			ID: "p-" + string(id), Action: domain.ActionActiveHTTP, Tool: "http_request",
+			AssetID: asset(id), Parameters: []byte(`{}`), Confidence: 0.8,
+		}
+	}
+	proposals := []ActionProposal{
+		proposal("a1"), proposal("a3"), proposal("a2"),
+	}
+	ranked := RankProposals(proposals, auth, Budget{MaxSteps: 5, MaxToolCalls: 5}, now)
+	if len(ranked) != 2 {
+		t.Fatalf("ranked = %d, want 2", len(ranked))
+	}
+	for _, p := range ranked {
+		if p.AssetID == nil || (*p.AssetID != "a1" && *p.AssetID != "a2") {
+			t.Fatalf("unexpected asset %v", p.AssetID)
+		}
+	}
+}
+
+func TestRankProposalsRejectsAssetWithoutAuthorization(t *testing.T) {
+	auth := Authorization{
+		AccountID: "acct-1", ProgramID: "prog-1",
+		AllowedActions: []domain.Action{domain.ActionActiveHTTP},
+		ExpiresAt:      testNow.Add(time.Hour),
+	}
+	id := domain.AssetID("a1")
+	p := ActionProposal{
+		ID: "p1", Action: domain.ActionActiveHTTP, Tool: "http_request",
+		AssetID: &id, Parameters: []byte(`{}`), Confidence: 0.9,
+	}
+	if got := RankProposals([]ActionProposal{p}, auth, Budget{MaxSteps: 5}, testNow); len(got) != 0 {
+		t.Fatalf("proposal without asset authorization ranked: %+v", got)
+	}
+}
