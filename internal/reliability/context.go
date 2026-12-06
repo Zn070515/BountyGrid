@@ -54,9 +54,13 @@ const (
 // planning step. It is a view of an already-issued decision set; it is not an
 // ActionDecision and grants nothing by itself.
 type Authorization struct {
-	AccountID      domain.AccountID
-	ProgramID      domain.ProgramID
-	AssetID        *domain.AssetID
+	AccountID domain.AccountID
+	ProgramID domain.ProgramID
+	AssetID   *domain.AssetID
+	// AssetIDs is an optional multi-asset allowlist used by engagements. When
+	// non-empty it replaces the single AssetID for proposal filtering; callers
+	// that only have one asset keep using AssetID.
+	AssetIDs       []domain.AssetID
 	AllowedActions []domain.Action
 	ScopeRevision  string
 	ExpiresAt      time.Time
@@ -65,6 +69,16 @@ type Authorization struct {
 }
 
 func (a Authorization) Validate() error {
+	seen := make(map[domain.AssetID]struct{}, len(a.AssetIDs))
+	for _, id := range a.AssetIDs {
+		if strings.TrimSpace(string(id)) == "" {
+			return fmt.Errorf("%w: empty asset id", ErrInvalidProposal)
+		}
+		if _, ok := seen[id]; ok {
+			return fmt.Errorf("%w: duplicate asset id %s", ErrInvalidProposal, id)
+		}
+		seen[id] = struct{}{}
+	}
 	for _, action := range a.AllowedActions {
 		if !action.Valid() {
 			return fmt.Errorf("%w: invalid allowed action %q", ErrInvalidProposal, action)

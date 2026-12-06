@@ -683,11 +683,14 @@ func RankProposals(proposals []ActionProposal, authorization Authorization, budg
 		}
 		if p.Action.NeedsAsset() {
 			// Execution needs an authoritative asset from the authorization.
-			// A caller/model cannot invent one.
-			if authorization.AssetID == nil || p.AssetID == nil || *authorization.AssetID != *p.AssetID {
+			// A caller/model cannot invent one; an engagement supplies a
+			// multi-asset allowlist instead of a single AssetID.
+			if p.AssetID == nil ||
+				(len(authorization.AssetIDs) == 0 && authorization.AssetID == nil) ||
+				!authorizationAllowsAsset(authorization, *p.AssetID) {
 				continue
 			}
-		} else if authorization.AssetID != nil && p.AssetID != nil && *authorization.AssetID != *p.AssetID {
+		} else if p.AssetID != nil && !authorizationAllowsAsset(authorization, *p.AssetID) {
 			continue
 		}
 		candidates = append(candidates, candidate{proposal: p, index: i})
@@ -710,6 +713,25 @@ func RankProposals(proposals []ActionProposal, authorization Authorization, budg
 		out = append(out, c.proposal)
 	}
 	return out
+}
+
+// authorizationAllowsAsset reports whether a proposal asset is inside the
+// authorization. A non-empty AssetIDs allowlist wins; otherwise the legacy
+// single AssetID is used. With neither set, a non-asset action carrying no
+// asset is allowed, but a NeedsAsset action is rejected by the caller.
+func authorizationAllowsAsset(a Authorization, id domain.AssetID) bool {
+	if len(a.AssetIDs) > 0 {
+		for _, allowed := range a.AssetIDs {
+			if allowed == id {
+				return true
+			}
+		}
+		return false
+	}
+	if a.AssetID != nil {
+		return *a.AssetID == id
+	}
+	return true
 }
 
 func normalizeProposal(p ActionProposal) ActionProposal {
