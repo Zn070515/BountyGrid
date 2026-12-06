@@ -98,6 +98,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "research:", err)
 			os.Exit(1)
 		}
+	case "recon":
+		reconCtx, cancel := context.WithTimeout(base, 15*time.Minute)
+		defer cancel()
+		if err := runRecon(reconCtx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "recon:", err)
+			os.Exit(1)
+		}
 	case "analyze":
 		analyzeCtx, cancel := context.WithTimeout(base, 10*time.Minute)
 		defer cancel()
@@ -162,7 +169,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: bountygrid <migrate|rollback|ping|sync|derive|decide|schedule|competition|harness|research|analyze|model|policy|verify|report|submit|ledger|trace|revoke|version>")
+	fmt.Fprintln(os.Stderr, "usage: bountygrid <migrate|rollback|ping|sync|derive|decide|schedule|competition|harness|research|recon|analyze|model|policy|verify|report|submit|ledger|trace|revoke|version>")
 }
 
 func dsn() (string, error) {

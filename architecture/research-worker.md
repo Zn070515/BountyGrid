@@ -124,6 +124,11 @@ bountygrid research `
   把 `Verification` 持久化，然后在**第一个成功步骤**后附加一次
   `VERIFIED_FACT`。没有通过 `VERIFIED` 的验证不会 promotion。
 - 输出是 `{session_id,state,stop,steps,tokens_used,revision}`。
+- `bountygrid recon -program <id> -engagement <file> -paths /robots.txt,...` 是一个
+  **固定路径集**的只读画像工具：对 engagement 内的资产逐个 GET，走完整的
+  Policy/Gateway/Egress/回执/Evidence 链，抽取 status、security headers、title、
+  generator、links、script hosts 和 forms；不做目录爆破、不跟随重定向、不 POST。
+  预算由 engagement 的持久化 HTTP 日配额强制。
 - `bountygrid analyze -program <id> -evidence <ids> -raw-dir .evidence` 是只读候选
   分析：读取已捕获的 Evidence（可同时给 scope/rules 证据）和真实 scope 资产，
   调用本地模型产出 `candidates[]` 假设（title/asset_id/evidence_ref/hypothesis/
