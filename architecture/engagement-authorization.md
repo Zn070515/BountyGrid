@@ -130,11 +130,14 @@ Engagement (operator) → model proposes http_request
 2. **Phase B（已完成）**：`http_request` 工具 + Egress grant + 请求/响应证据存储 +
    engagement 请求/RPS/body 上限；单元测试覆盖 GET/POST、预算、header、超时/路径。
    本地真实 server 的 E2E 尚未跑（需要 `-allow-loopback` 测试开关或独立本地 harness）。
-3. **Phase C（已完成 GET 演练）**：research CLI 接入 engagement。本地 loopback
-   server 上 GET/POST 均成功并落 Evidence；真实 JLC 上对 `www.jlc.com/` 发出
-   1 次 GET，返回 200、响应按 64 KiB 截断并落 Evidence。真实 POST 未执行
-   （rehearsal engagement 只允许 GET）。期间修复了一个真实 bug：裸主机资产
-   `www.jlc.com` 被 `buildGrant` 误当成 URL 路径前缀，导致所有裸主机请求被拒。
+3. **Phase C（已完成 GET + 受限 POST 演练）**：research CLI 接入 engagement。
+   本地 loopback server 上 GET/POST 均成功并落 Evidence；真实 JLC 上对
+   `www.jlc.com/` 发出 1 次 GET，返回 200、响应按 64 KiB 截断并落 Evidence。
+   真实 POST 使用 URL 形式资产 `https://www.jlc.com/robots.txt`（grant 路径前缀
+   锁死）发出 1 次 `POST /robots.txt`，返回 **405 Method Not Allowed**，无状态
+   变化。持久化 HTTP 日配额当时为 7/10。期间修复了裸主机资产被 `buildGrant`
+   误当成路径前缀、以及 URL 形式资产在 sandbox allowlist 中未取 hostname 的
+   两个真实 bug。
 4. **Phase D**：finding/verification/human review 接线；`bountygrid submit
    -browser-submit` 先 rehearsal，再由操作者逐份 `-real-submit`。
 
