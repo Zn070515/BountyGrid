@@ -17,7 +17,7 @@ type fakeRecorder struct {
 	body  []byte
 }
 
-func (r *fakeRecorder) Record(_ context.Context, _ domain.Evidence, _, responseBody []byte, _ int) (domain.EvidenceID, error) {
+func (r *fakeRecorder) Record(_ context.Context, _ domain.Evidence, _ []byte, _ http.Header, responseBody []byte, _ int) (domain.EvidenceID, error) {
 	r.calls++
 	r.body = append([]byte(nil), responseBody...)
 	return "ev-http-1", nil
@@ -148,5 +148,28 @@ func TestHTTPToolEnforcesRequestBudget(t *testing.T) {
 	}
 	if _, err := tool.Execute(context.Background(), ctx); err == nil {
 		t.Fatal("second request exceeded the engagement budget but was accepted")
+	}
+}
+
+func TestBuildRequestURLHandlesBareAndURLTargets(t *testing.T) {
+	cases := []struct {
+		target, path, want string
+	}{
+		{"www.jlc.com", "/", "https://www.jlc.com/"},
+		{"127.0.0.1:18080", "/health", "http://127.0.0.1:18080/health"},
+		{"http://127.0.0.1:18080", "/health", "http://127.0.0.1:18080/health"},
+		{"https://www.jlc.com", "/robots.txt", "https://www.jlc.com/robots.txt"},
+	}
+	for _, c := range cases {
+		got, err := buildRequestURL(c.target, c.path)
+		if err != nil {
+			t.Fatalf("%s: %v", c.target, err)
+		}
+		if got != c.want {
+			t.Fatalf("%s -> %s, want %s", c.target, got, c.want)
+		}
+	}
+	if _, err := buildRequestURL("ftp://www.jlc.com", "/"); err == nil {
+		t.Fatal("unsupported URL scheme accepted")
 	}
 }

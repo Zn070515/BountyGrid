@@ -47,7 +47,9 @@
   `NDA_ACCEPT`、`COMPLIANCE_EXAM`、`PRACTICAL_CERTIFICATION`、`BANK_BINDING`；
   这些仍是独立的人工动作。
 - `allowed_methods` 只接受 `GET`/`POST`；`DELETE/PUT/PATCH` 不进入首版。
-- `max_requests` 是本次 engagement 的总硬上限；`max_rps` 必须 ≤ 1。
+- `max_requests` 是本次 engagement 的总硬上限；`max_rps` 必须 ≤ 1。它同时映射到
+  持久化的 per-interface `HTTP` 日配额（`network_usage`），所以重复运行/重启不会
+  重置计数；Egress broker 取 program 限制与 engagement 限制中更紧的一个。
 - `expires_at` 必须晚于现在，最长不超过 24 小时。
 - 文件内容哈希与 `id` 一起写入审计；修改文件即失效。
 

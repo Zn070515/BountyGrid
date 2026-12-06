@@ -581,3 +581,24 @@ func TestSubmitRejectsAlreadySubmitted(t *testing.T) {
 		t.Fatalf("err = %v, want ErrAlreadySubmitted", err)
 	}
 }
+
+func TestDryRunInvalidReceiptReleasesIntent(t *testing.T) {
+	draft := draftFixture(t, true)
+	store := &fakeStore{draft: draft, program: programFixture(), finding: findingFixture(), verification: verificationFixture()}
+	s := newService(t, store, &fakeGate{decision: allowDecision()}, &emptyDrySubmitter{}, nil)
+	if _, err := s.Submit(context.Background(), Input{
+		ReportID: draft.ID, AccountID: "acc", Approval: approvalFixture(t, draft), Now: testNow,
+	}); err == nil {
+		t.Fatal("empty receipt from a dry submitter accepted")
+	}
+	if _, ok := store.intents[draft.ID]; ok {
+		t.Fatal("dry-run invalid receipt must release the intent")
+	}
+}
+
+type emptyDrySubmitter struct{}
+
+func (emptyDrySubmitter) IsDryRun() bool { return true }
+func (emptyDrySubmitter) Submit(context.Context, Request) (Result, error) {
+	return Result{}, nil
+}

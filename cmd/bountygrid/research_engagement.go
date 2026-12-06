@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,7 +40,7 @@ type httpEvidenceRecorder struct {
 	now      func() time.Time
 }
 
-func (r *httpEvidenceRecorder) Record(ctx context.Context, ev domain.Evidence, requestBody, responseBody []byte, status int) (domain.EvidenceID, error) {
+func (r *httpEvidenceRecorder) Record(ctx context.Context, ev domain.Evidence, requestBody []byte, responseHeaders http.Header, responseBody []byte, status int) (domain.EvidenceID, error) {
 	at := time.Now().UTC()
 	if r.now != nil {
 		at = r.now().UTC()
@@ -46,8 +48,13 @@ func (r *httpEvidenceRecorder) Record(ctx context.Context, ev domain.Evidence, r
 	ev.ID = domain.EvidenceID(fmt.Sprintf("http/%s/%s/%d", r.platform, at.Format("20060102"), at.UnixNano()))
 	ev.CapturedAt = at
 	ev.RawRef = filepath.Join(r.rawDir, safeEvidenceName(string(ev.ID))+".json")
-	payload := fmt.Sprintf("method_url=%s\nstatus=%d\n\nrequest_body:\n%s\n\nresponse_body:\n%s",
-		ev.URL, status, string(requestBody), string(responseBody))
+	var headerLines []string
+	for name, values := range responseHeaders {
+		headerLines = append(headerLines, name+": "+strings.Join(values, ", "))
+	}
+	sort.Strings(headerLines)
+	payload := fmt.Sprintf("method_url=%s\nstatus=%d\n\nresponse_headers:\n%s\n\nrequest_body:\n%s\n\nresponse_body:\n%s",
+		ev.URL, status, strings.Join(headerLines, "\n"), string(requestBody), string(responseBody))
 	prepared, redacted, _, err := evidence.Prepare(ev, payload)
 	if err != nil {
 		return "", err
