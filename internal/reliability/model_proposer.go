@@ -128,10 +128,11 @@ func (p *ModelProposer) request(in ProposeInput) model.ModelRequest {
 
 const plannerContract = `You are BountyGrid's planning step. You do not execute actions.
 Return ONLY a JSON object of this shape:
-{"proposals":[{"action":"READ_SCOPE","tool":"read_scope","parameters":{},"rationale":"why","expected_observation":"what you expect","confidence":0.8,"estimated_cost":1}]}
+{"proposals":[{"action":"READ_SCOPE","tool":"read_scope","asset_id":"optional-asset-id","parameters":{},"rationale":"why","expected_observation":"what you expect","confidence":0.8,"estimated_cost":1}]}
 Rules:
 - Return 1 to 3 proposals. The loop executes only the highest-ranked one.
 - action must be one of the allowed actions supplied by the caller.
+- asset_id must be one of allowed_assets when the action targets a specific asset.
 - tool must be the registered tool for that action; never invent a tool name.
 - parameters must be a JSON object. Never include credentials, cookies, tokens,
   phone/email values or ID/bank numbers.
@@ -163,6 +164,13 @@ func (p *ModelProposer) userPrompt(in ProposeInput) string {
 		fmt.Fprintf(&b, "asset=%s\n", *in.Authorization.AssetID)
 	}
 	fmt.Fprintf(&b, "allowed_actions=%s\nallowed_tools=%s\n", strings.Join(actions, ", "), tools)
+	assets := make([]string, 0, len(in.Authorization.AssetIDs))
+	for _, id := range in.Authorization.AssetIDs {
+		assets = append(assets, string(id))
+	}
+	if len(assets) > 0 {
+		fmt.Fprintf(&b, "allowed_assets=%s\n", strings.Join(assets, ", "))
+	}
 	fmt.Fprintf(&b, "remaining_steps=%d\nremaining_tool_calls=%d\nremaining_tokens=%d\n",
 		remaining(in.Budget.MaxSteps, in.Budget.StepsUsed),
 		remaining(in.Budget.MaxToolCalls, in.Budget.ToolCallsUsed),
@@ -187,6 +195,7 @@ type proposalPayload struct {
 	Proposals []struct {
 		Action              string          `json:"action"`
 		Tool                string          `json:"tool"`
+		AssetID             string          `json:"asset_id"`
 		Parameters          json.RawMessage `json:"parameters"`
 		Rationale           string          `json:"rationale"`
 		ExpectedObservation string          `json:"expected_observation"`
@@ -204,10 +213,16 @@ func parseProposals(content string, in ProposeInput, maxTokens int) ([]ActionPro
 	out := make([]ActionProposal, 0, len(doc.Proposals))
 	for i, raw := range doc.Proposals {
 		params := normalizeParameters(raw.Parameters)
+		var assetID *domain.AssetID
+		if trimmed := strings.TrimSpace(raw.AssetID); trimmed != "" {
+			id := domain.AssetID(trimmed)
+			assetID = &id
+		}
 		proposal := ActionProposal{
-			ID:                  StableID("proposal", in.Session.ID, fmt.Sprint(in.Step), fmt.Sprint(i), raw.Action, raw.Tool, string(params)),
+			ID:                  StableID("proposal", in.Session.ID, fmt.Sprint(in.Step), fmt.Sprint(i), raw.Action, raw.Tool, raw.AssetID, string(params)),
 			Action:              domain.Action(strings.ToUpper(strings.TrimSpace(raw.Action))),
 			Tool:                strings.TrimSpace(raw.Tool),
+			AssetID:             assetID,
 			Parameters:          params,
 			Rationale:           strings.TrimSpace(raw.Rationale),
 			ExpectedObservation: strings.TrimSpace(raw.ExpectedObservation),

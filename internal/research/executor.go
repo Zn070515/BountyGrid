@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/Zn070515/BountyGrid/internal/domain"
@@ -69,6 +71,7 @@ func (e *HarnessExecutor) Execute(ctx context.Context, p reliability.ActionPropo
 		ProgramID:      e.programID,
 		AssetID:        p.AssetID,
 		Action:         p.Action,
+		Method:         proposalMethod(p),
 		Parameters:     params,
 		Purpose:        e.purpose,
 		RequestedAt:    now,
@@ -79,6 +82,7 @@ func (e *HarnessExecutor) Execute(ctx context.Context, p reliability.ActionPropo
 	})
 	if err != nil {
 		class := failureClass(err)
+		slog.Warn("research: tool execution failed", "tool", p.Tool, "class", class, "error", err)
 		content := "execution failed: " + class
 		obs := reliability.NewObservation(p.Tool, params, content, content, nil, now)
 		sig := reliability.NewFailureSignature(p.Tool, class, params)
@@ -108,6 +112,21 @@ func (e *HarnessExecutor) requestID(p reliability.ActionProposal, params json.Ra
 		return p.ID
 	}
 	return reliability.StableID("action", string(p.Action), p.Tool, reliability.HashArgs(params))
+}
+
+// proposalMethod extracts the HTTP method for ACTIVE_HTTP so the engagement
+// check and the Egress grant bind the actual method, not an empty string.
+func proposalMethod(p reliability.ActionProposal) string {
+	if p.Action != domain.ActionActiveHTTP {
+		return ""
+	}
+	var params struct {
+		Method string `json:"method"`
+	}
+	if err := json.Unmarshal(p.Parameters, &params); err != nil {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimSpace(params.Method))
 }
 
 func failureClass(err error) string {
