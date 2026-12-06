@@ -113,3 +113,17 @@ func TestStaticPromotionSourceFiresOnce(t *testing.T) {
 		t.Fatal("source fired twice")
 	}
 }
+
+func TestEngagementHostsParsesURLFormAssets(t *testing.T) {
+	program := domain.Program{
+		ID: "vulbox/jlc",
+		Scope: domain.Scope{Include: []domain.Asset{
+			{ID: "jlc-robots", ProgramID: "vulbox/jlc", Value: "https://www.jlc.com/robots.txt", InScope: true},
+		}},
+	}
+	engagement := &domain.EngagementAuthorization{AssetIDs: []domain.AssetID{"jlc-robots"}}
+	hosts := engagementHosts(program, engagement)
+	if len(hosts) != 1 || hosts[0] != "www.jlc.com" {
+		t.Fatalf("hosts = %v, want [www.jlc.com]", hosts)
+	}
+}

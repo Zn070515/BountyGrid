@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -206,7 +207,11 @@ func engagementHosts(program domain.Program, engagement *domain.EngagementAuthor
 		if host == "" {
 			continue
 		}
-		if h, _, err := net.SplitHostPort(host); err == nil {
+		if strings.Contains(host, "://") {
+			if u, err := url.Parse(host); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+			}
+		} else if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
 		if _, dup := seen[host]; dup {
