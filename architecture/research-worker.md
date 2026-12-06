@@ -35,6 +35,7 @@
 | `executor.go` | `HarnessExecutor`：`ActionProposal` → `harness.Execute` → `Observation` |
 | `promote.go` | `PromotingExecutor`：把已存在的 `domain.Verification` + durable receipts 转成 `VERIFIED_FACT` 附加到 observation；不自行验证 |
 | `evidence_tool.go` | `EvidenceTool`：读取 `sync` 已抓取、已脱敏、且在当前 program allowlist 内的 Evidence；路径限制在 raw root，内容再次脱敏并截断；输出短哈希 `evidence_ref` 而非原始 ID（原始 ID 在 `ToolResult.Evidence`，避免 Observation 整体脱敏把 19 位时间戳替换掉） |
+| `asset_tool.go` | `ProgramAssetTool`：把 `Program.Scope.Include` 的真实 in-scope 资产列给规划器；不发网络请求，只读 scope 快照 |
 | `worker_test.go` | `MaxSteps`、`GoalReached`、无效配置、nil session 的循环测试 |
 | `executor_test.go` | ALLOW、DENY、未知工具、idempotency key 的单测 |
 | `promote_test.go` | VERIFIED/非 VERIFIED、source 拒绝、回执缺失、执行错误的单测 |
@@ -115,6 +116,9 @@ bountygrid research `
   allowlist 内的 ID，从 `-raw-dir`（默认 `.evidence`）读取已脱敏内容，再次脱敏
   并截断；路径必须位于 raw root 内。**sidecar 不在 harness 内**：真实页面由
   `sync` 在 harness 之外抓取并落 Evidence，工具只读已存证据。
+- `list_assets` 在 loop 启动前由 CLI 通过 `Harness.Execute` 预取一次（READ_SCOPE，
+  正常走 Action Gateway/审计）；ALLOW 时把真实资产列表作为 observation 放进
+  session，DENY 不致命。模型仍不能自行发起网络请求。
 - `-promotion` 与 `bountygrid verify -file` 使用同一个 JSON 形状：命令先运行
   verifier（要求 Finding 已存在、receipt 与 AI-assisted human review 齐全），
   把 `Verification` 持久化，然后在**第一个成功步骤**后附加一次

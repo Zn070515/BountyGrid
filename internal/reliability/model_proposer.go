@@ -35,19 +35,22 @@ type ModelProposerConfig struct {
 	// Tools lists the registered tool names the model may propose. It is
 	// advisory to the prompt; RankProposals and the Action Gateway still filter.
 	Tools []string
+	// ToolDescriptions optionally explains each tool to the planner.
+	ToolDescriptions map[string]string
 }
 
 // ModelProposer turns the bounded reliability context into 1..3 action
 // proposals through the Model Router. It never executes an action and never
 // treats a model response as a fact.
 type ModelProposer struct {
-	router      ModelRouter
-	programID   domain.ProgramID
-	dataClass   model.DataClass
-	maxTokens   int
-	thinking    model.ThinkingMode
-	contextBand model.ContextBand
-	tools       []string
+	router           ModelRouter
+	programID        domain.ProgramID
+	dataClass        model.DataClass
+	maxTokens        int
+	thinking         model.ThinkingMode
+	contextBand      model.ContextBand
+	tools            []string
+	toolDescriptions map[string]string
 }
 
 var _ UsageProposer = (*ModelProposer)(nil)
@@ -81,6 +84,7 @@ func NewModelProposer(cfg ModelProposerConfig) (*ModelProposer, error) {
 		router: cfg.Router, programID: cfg.ProgramID, dataClass: cfg.DataClass,
 		maxTokens: cfg.MaxTokens, thinking: cfg.Thinking,
 		contextBand: cfg.ContextBand, tools: append([]string(nil), cfg.Tools...),
+		toolDescriptions: cfg.ToolDescriptions,
 	}, nil
 }
 
@@ -132,7 +136,9 @@ Rules:
 - parameters must be a JSON object. Never include credentials, cookies, tokens,
   phone/email values or ID/bank numbers.
 - confidence is between 0 and 1; estimated_cost is a non-negative relative integer.
-- Use only the supplied context. A proposal is not a fact and cannot authorize execution.`
+- Use only the supplied context. A proposal is not a fact and cannot authorize execution.
+- If the context does not already list the program's in-scope assets and a
+  list_assets tool is available, call list_assets before an asset-specific action.`
 
 func (p *ModelProposer) userPrompt(in ProposeInput) string {
 	actions := make([]string, 0, len(in.Authorization.AllowedActions))
@@ -141,7 +147,15 @@ func (p *ModelProposer) userPrompt(in ProposeInput) string {
 	}
 	tools := "(not configured)"
 	if len(p.tools) > 0 {
-		tools = strings.Join(p.tools, ", ")
+		rendered := make([]string, 0, len(p.tools))
+		for _, name := range p.tools {
+			if desc := strings.TrimSpace(p.toolDescriptions[name]); desc != "" {
+				rendered = append(rendered, name+" ("+desc+")")
+			} else {
+				rendered = append(rendered, name)
+			}
+		}
+		tools = strings.Join(rendered, ", ")
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "AUTHORIZATION\naccount=%s\nprogram=%s\n", in.Authorization.AccountID, in.Authorization.ProgramID)
