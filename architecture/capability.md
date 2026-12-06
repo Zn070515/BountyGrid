@@ -59,6 +59,11 @@ an unattributable grant must not reset or block another program's budget.
 `DurableBroker` is a `Broker` whose daily counter survives a restart; the
 production proxy requires one (`Durable()` reports whether the injected
 `DailyQuota` is durable). `MemoryBroker` is only as durable as its quota.
+`Durable()` covers the daily counter **only**: `LimitScope()` reports that RPS
+and concurrency remain process-local, so a durable quota must never be read as
+“all three limits are global”. With more than one worker, the same
+`account + program + interface` must be routed through one Broker process (or a
+future cross-process coordinator with an ADR).
 
 `ErrLimit` wraps `ErrGrantDenied`, so existing callers that match the grant
 sentinel keep failing closed while new callers can map the daily limit to HTTP
@@ -78,6 +83,12 @@ p := harness.NewProxy(harness.ProxyConfig{
 
 `Egress.WithBroker` returns a copy bound to a shared broker. `Harness.SetBroker`
 replaces the base Egress broker. Neither widens a grant.
+
+`Harness.ExecutionProfile()` introspects the actual wiring (audit sink, durable
+receipts, durable daily quota, grant validator, durable revocations) and
+`Harness.RequireProductionExecution()` fails closed when any of them is missing.
+The CLI calls it after wiring and before executing; a harness left on the
+in-memory defaults cannot perform production side effects by accident.
 
 ## Durable daily quota
 

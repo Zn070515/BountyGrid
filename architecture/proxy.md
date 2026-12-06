@@ -120,13 +120,23 @@ in the future, and covers the request:
 - the target host/path matches `AssetTarget` / `AllowedPathPrefixes`, using the
   same segment-aware `rules.PathWithin` / `rules.CanonicalPath` matcher as the
   rule layer (`/api` matches `/api/users`, never `/apix` or `/api-admin`, and
-  encoded traversal is resolved before comparison).
+  encoded traversal is resolved before comparison);
+- the port is authorized: a host-only asset (`api.example.com`) allows only the
+  web defaults `:80`/`:443`, a host asset with a port (`api.example.com:8443`)
+  must match it exactly, and a URL asset without a port allows only the scheme
+  default. Port comparison uses the effective port, so `https://host:443` and
+  `https://host` are equivalent.
+
+`Egress` also rejects a request whose `req.Host` differs from `req.URL.Host`, so
+a custom Host header cannot select another virtual host on an allowed address.
 
 When `Validator` is set, it is called after those local checks and before
 `Next`. `capability.ProgramValidator` re-reads the program and denies an expired
 lease, a non-RUNNING or stale program, a changed scope/policy revision, or a
-bumped revocation epoch. Any validator error is a hard `Deny`; a grant cannot be
-renewed by the proxy.
+bumped revocation epoch. When an `Accounts` store is wired it also re-reads the
+grant's account and denies a stale `AccountCapability` or an account that can no
+longer view the program/scope. Any validator error is a hard `Deny`; a grant
+cannot be renewed by the proxy.
 
 `Next` can only tighten the result. The proxy's `ProxyConfig.Policy` should be
 a `GrantPolicy` in production.

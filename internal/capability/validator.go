@@ -21,13 +21,21 @@ var (
 	ErrScopeStale             = errors.New("capability: program scope is stale")
 	ErrScopeRevisionMismatch  = errors.New("capability: grant scope revision does not match the program")
 	ErrPolicyRevisionMismatch = errors.New("capability: grant policy revision does not match the program")
-	ErrGrantRevoked           = errors.New("capability: execution grant authorization epoch is stale")
+	ErrGrantRevoked            = errors.New("capability: execution grant authorization epoch is stale")
+	ErrAccountCapabilityStale  = errors.New("capability: account capability is stale")
+	ErrAccountNotEligible      = errors.New("capability: account is not eligible for this program")
 )
 
 // ProgramStore is the authoritative program source a validator re-reads. The
 // PostgreSQL Repo satisfies it.
 type ProgramStore interface {
 	GetProgram(ctx context.Context, id domain.ProgramID) (domain.Program, error)
+}
+
+// AccountStore re-reads the grant's account state. It is optional so existing
+// offline tests keep working; a production validator must set it.
+type AccountStore interface {
+	GetAccount(ctx context.Context, id domain.AccountID) (domain.Account, error)
 }
 
 // RevocationRegistry holds the per-program authorization epoch. A grant is
@@ -60,6 +68,9 @@ type PostgresRevocationRegistry struct {
 	Store RevocationStore
 }
 
+// Durable reports that epochs live in PostgreSQL and survive a restart.
+func (r PostgresRevocationRegistry) Durable() bool { return r.Store != nil }
+
 func (r PostgresRevocationRegistry) Epoch(ctx context.Context, program domain.ProgramID) (uint64, error) {
 	if r.Store == nil {
 		return 0, errors.New("capability: revocation registry has no store")
@@ -85,6 +96,9 @@ type MemoryRevocationRegistry struct {
 func NewMemoryRevocationRegistry() *MemoryRevocationRegistry {
 	return &MemoryRevocationRegistry{epochs: make(map[domain.ProgramID]uint64)}
 }
+
+// Durable reports that epochs are process-local.
+func (r *MemoryRevocationRegistry) Durable() bool { return false }
 
 // Epoch returns the current authorization epoch. An unseen program is at
 // epoch 0.
@@ -130,6 +144,7 @@ type GrantValidator interface {
 // Any failure is a hard Deny: a grant cannot be "renewed" by the proxy.
 type ProgramValidator struct {
 	Programs    ProgramStore
+	Accounts    AccountStore
 	Revocations RevocationRegistry
 	// Now is injectable for tests; nil uses time.Now.
 	Now func() time.Time
@@ -172,6 +187,25 @@ func (v ProgramValidator) ValidateGrant(ctx context.Context, g ExecutionGrant) e
 	}
 	if g.PolicyRevision != p.PolicyRevision() {
 		return ErrPolicyRevisionMismatch
+	}
+	// A grant is issued after the first account check, but a long-running tool
+	// revalidates per request. Account eligibility can change in between, so it
+	// is part of the same fail-closed recheck as the program snapshot.
+	if v.Accounts != nil && g.AccountID != "" {
+		account, err := v.Accounts.GetAccount(ctx, g.AccountID)
+		if err != nil {
+			return fmt.Errorf("capability: load account %s: %w", g.AccountID, err)
+		}
+		if !account.CapabilityFreshAt(now) {
+			return fmt.Errorf("%w: account %s", ErrAccountCapabilityStale, g.AccountID)
+		}
+		if account.Platform != "" && p.Platform != "" && account.Platform != p.Platform {
+			return fmt.Errorf("%w: account %s is on %s, program is on %s",
+				ErrAccountNotEligible, g.AccountID, account.Platform, p.Platform)
+		}
+		if !account.Capability.CanViewPrograms || !account.Capability.CanViewScope {
+			return fmt.Errorf("%w: account %s", ErrAccountNotEligible, g.AccountID)
+		}
 	}
 	// A nil registry means "no revocation source configured": the current epoch
 	// is then 0, so a grant stamped with a non-zero epoch still fails closed. A

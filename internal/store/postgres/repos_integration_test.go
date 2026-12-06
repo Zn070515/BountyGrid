@@ -446,32 +446,41 @@ func TestRepoRoundTrip(t *testing.T) {
 	}
 	// Submission intent reservation is exclusive until released.
 	intentReport := reportID + "-intent"
-	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent", now); err != nil || !ok {
+	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent", "owner-1", now); err != nil || !ok {
 		t.Fatalf("reserve intent = %v %v", ok, err)
 	}
-	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent-2", now); err != nil || ok {
+	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent-2", "owner-2", now); err != nil || ok {
 		t.Fatalf("second reserve = %v %v, want false", ok, err)
 	}
-	if err := r.ReleaseSubmissionIntent(ctx, intentReport); err != nil {
+	if err := r.MarkSubmissionIntentSent(ctx, intentReport, "owner-2"); err == nil {
+		t.Fatal("a non-owner must not mark the intent sent")
+	}
+	if err := r.ReleaseSubmissionIntent(ctx, intentReport, "owner-2"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent-3", now); err != nil || !ok {
+	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent-3", "owner-3", now); err != nil || ok {
+		t.Fatalf("non-owner release removed the intent: %v %v", ok, err)
+	}
+	if err := r.ReleaseSubmissionIntent(ctx, intentReport, "owner-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.ReserveSubmissionIntent(ctx, intentReport, "it-approval-intent-3", "owner-3", now); err != nil || !ok {
 		t.Fatalf("reserve after release = %v %v", ok, err)
 	}
-	if err := r.ReleaseSubmissionIntent(ctx, intentReport); err != nil {
+	if err := r.ReleaseSubmissionIntent(ctx, intentReport, "owner-3"); err != nil {
 		t.Fatal(err)
 	}
 	// A crashed intent is reclaimable after ReservationTTL.
 	staleReport := reportID + "-stale"
 	if _, err := r.Pool.Exec(ctx, `
-		INSERT INTO submission_intents (report_id, approval_id, started_at)
-		VALUES ($1,$2, now() - interval '2 hours')`, staleReport, "stale-approval"); err != nil {
+		INSERT INTO submission_intents (report_id, approval_id, owner_token, started_at)
+		VALUES ($1,$2,'stale-owner', now() - interval '2 hours')`, staleReport, "stale-approval"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := r.ReserveSubmissionIntent(ctx, staleReport, "new-approval", now); err != nil || !ok {
+	if ok, err := r.ReserveSubmissionIntent(ctx, staleReport, "new-approval", "new-owner", now); err != nil || !ok {
 		t.Fatalf("stale intent reclaim = %v %v, want true", ok, err)
 	}
-	if err := r.ReleaseSubmissionIntent(ctx, staleReport); err != nil {
+	if err := r.ReleaseSubmissionIntent(ctx, staleReport, "new-owner"); err != nil {
 		t.Fatal(err)
 	}
 

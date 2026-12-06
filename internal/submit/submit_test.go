@@ -58,30 +58,56 @@ func (s *fakeStore) GetSubmissionByReport(ctx context.Context, reportID string) 
 	return domain.Submission{}, false, nil
 }
 
-func (s *fakeStore) ReserveSubmissionIntent(ctx context.Context, reportID, approvalID string, now time.Time) (bool, error) {
+func TestSubmissionIntentOwnership(t *testing.T) {
+	store := &fakeStore{}
+	ctx := context.Background()
+	now := time.Now()
+	if ok, err := store.ReserveSubmissionIntent(ctx, "r", "a", "owner-1", now); err != nil || !ok {
+		t.Fatalf("reserve = %v %v", ok, err)
+	}
+	if err := store.MarkSubmissionIntentSent(ctx, "r", "owner-2"); err == nil {
+		t.Fatal("a non-owner must not mark the intent sent")
+	}
+	if err := store.ReleaseSubmissionIntent(ctx, "r", "owner-2"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := store.ReserveSubmissionIntent(ctx, "r", "a2", "owner-3", now); ok {
+		t.Fatal("a non-owner release removed the intent")
+	}
+	if err := store.ReleaseSubmissionIntent(ctx, "r", "owner-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.ReserveSubmissionIntent(ctx, "r", "a3", "owner-3", now); err != nil || !ok {
+		t.Fatalf("reserve after release = %v %v", ok, err)
+	}
+}
+
+func (s *fakeStore) ReserveSubmissionIntent(ctx context.Context, reportID, approvalID, ownerToken string, now time.Time) (bool, error) {
 	if s.intents == nil {
 		s.intents = map[string]string{}
 	}
 	if _, ok := s.intents[reportID]; ok {
 		return false, nil
 	}
-	s.intents[reportID] = approvalID
+	s.intents[reportID] = ownerToken
 	return true, nil
 }
-func (s *fakeStore) MarkSubmissionIntentSent(ctx context.Context, reportID string) error {
-	if _, ok := s.intents[reportID]; !ok {
-		return errors.New("intent not found")
+func (s *fakeStore) MarkSubmissionIntentSent(ctx context.Context, reportID, ownerToken string) error {
+	if s.intents[reportID] != ownerToken {
+		return errors.New("intent not owned by this token")
 	}
 	return nil
 }
-func (s *fakeStore) MarkSubmissionIntentAmbiguous(ctx context.Context, reportID string) error {
-	if _, ok := s.intents[reportID]; !ok {
-		return errors.New("intent not found")
+func (s *fakeStore) MarkSubmissionIntentAmbiguous(ctx context.Context, reportID, ownerToken string) error {
+	if s.intents[reportID] != ownerToken {
+		return errors.New("intent not owned by this token")
 	}
 	return nil
 }
-func (s *fakeStore) ReleaseSubmissionIntent(ctx context.Context, reportID string) error {
-	delete(s.intents, reportID)
+func (s *fakeStore) ReleaseSubmissionIntent(ctx context.Context, reportID, ownerToken string) error {
+	if s.intents[reportID] == ownerToken {
+		delete(s.intents, reportID)
+	}
 	return nil
 }
 

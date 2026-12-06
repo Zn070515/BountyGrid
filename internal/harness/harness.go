@@ -29,8 +29,15 @@ type ToolSpec struct {
 	NetworkEgress  bool
 	ReadsFiles     bool
 	WritesFiles    bool
-	Destructive    bool
-	Description    string
+	// WritePaths lists workspace-relative paths a WritesFiles tool may modify.
+	// An empty list is rejected at execution: a write tool never receives the
+	// whole workspace by default. "/" explicitly authorizes the entire
+	// (os.Root-confined) workspace.
+	WritePaths []string
+	// MaxWriteBytes caps one write. Zero uses DefaultMaxWriteBytes.
+	MaxWriteBytes int64
+	Destructive   bool
+	Description   string
 }
 
 // RequiresReceipt reports whether the tool can produce an external or local
@@ -47,12 +54,15 @@ type ToolResult struct {
 
 // ToolContext is the only capability surface a tool receives. Egress is non-nil
 // only for tools that declare NetworkEgress; every request through it is
-// re-checked against the sandbox, including redirects.
+// re-checked against the sandbox, including redirects. Workspace is read-only;
+// Writes is non-nil only for tools that declare WritesFiles and is limited to
+// the spec's WritePaths and MaxWriteBytes.
 type ToolContext struct {
 	Request   domain.ActionRequest
 	Decision  domain.ActionDecision
 	Egress    *Egress
-	Workspace *Workspace
+	Workspace FileReader
+	Writes    FileWriter
 	Budget    *Budget
 }
 
@@ -350,6 +360,41 @@ func (e *Egress) CheckURL(raw string) error {
 	return e.sandbox.CheckURL(raw)
 }
 
+// hostHeaderMatchesURL reports whether an explicit Host header names the same
+// endpoint as the URL. A bare host matches any port of that host's URL; a
+// host:port must equal the URL's effective port (including the scheme default).
+func hostHeaderMatchesURL(reqHost string, u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	reqHost = strings.TrimSpace(reqHost)
+	if reqHost == "" {
+		return true
+	}
+	host, port := reqHost, ""
+	if h, p, err := net.SplitHostPort(reqHost); err == nil {
+		host, port = h, p
+	} else if strings.HasPrefix(reqHost, "[") {
+		host = strings.Trim(reqHost, "[]")
+	}
+	if !strings.EqualFold(host, u.Hostname()) {
+		return false
+	}
+	if port == "" {
+		return true
+	}
+	urlPort := u.Port()
+	if urlPort == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			urlPort = "443"
+		case "http":
+			urlPort = "80"
+		}
+	}
+	return port == urlPort
+}
+
 // Do performs one request after the sandbox and execution-grant checks. The
 // response body is wrapped so reads beyond the configured limit fail rather
 // than silently pulling unbounded data.
@@ -359,6 +404,13 @@ func (e *Egress) Do(ctx context.Context, req *http.Request) (*http.Response, err
 	}
 	if err := e.CheckURL(req.URL.String()); err != nil {
 		return nil, err
+	}
+	// req.Host overrides the Host header independently of the dial target. A
+	// request routed to an allowed IP could otherwise select another virtual
+	// host on that IP; the two must name the same endpoint.
+	if req.Host != "" && !hostHeaderMatchesURL(req.Host, req.URL) {
+		return nil, fmt.Errorf("%w: request Host %q does not match URL host %q",
+			ErrGrantDenied, req.Host, req.URL.Host)
 	}
 	if err := e.checkGrant(req); err != nil {
 		return nil, err
@@ -618,6 +670,9 @@ func NewMemoryReceiptStore() *MemoryReceiptStore {
 	return &MemoryReceiptStore{byKey: make(map[string]domain.ExecutionReceipt)}
 }
 
+// Durable reports that receipts live in this process only.
+func (s *MemoryReceiptStore) Durable() bool { return false }
+
 func (s *MemoryReceiptStore) GetReceipt(ctx context.Context, key string) (domain.ExecutionReceipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -647,9 +702,14 @@ func (s *MemoryReceiptStore) UpdateReceipt(ctx context.Context, r domain.Executi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.byKey[r.IdempotencyKey]; !ok {
+	current, ok := s.byKey[r.IdempotencyKey]
+	if !ok {
 		return domain.ErrReceiptNotFound
 	}
+	if current.Generation != r.Generation {
+		return domain.ErrReceiptConflict
+	}
+	r.Generation++
 	s.byKey[r.IdempotencyKey] = r
 	return nil
 }
@@ -860,6 +920,80 @@ func (h *Harness) SetGrantValidator(v capability.GrantValidator) {
 	h.egress.SetValidator(v)
 }
 
+// ExecutionProfile reports which production execution controls are wired.
+// RPSProcessLocal and ConcurrencyProcessLocal are informational: the
+// MemoryBroker coordinates RPS/concurrency inside one process only, so more
+// than one worker must share a Broker process (or add a coordinator with an
+// ADR) for those limits to be global.
+type ExecutionProfile struct {
+	Auditor                 bool
+	DurableReceipts         bool
+	DurableDailyQuota       bool
+	GrantValidator          bool
+	DurableRevocations      bool
+	RPSProcessLocal         bool
+	ConcurrencyProcessLocal bool
+}
+
+// Missing lists the controls a fail-closed production execution profile
+// requires but that are not wired.
+func (p ExecutionProfile) Missing() []string {
+	var missing []string
+	if !p.Auditor {
+		missing = append(missing, "audit sink")
+	}
+	if !p.DurableReceipts {
+		missing = append(missing, "durable receipt store")
+	}
+	if !p.DurableDailyQuota {
+		missing = append(missing, "durable daily quota")
+	}
+	if !p.GrantValidator {
+		missing = append(missing, "grant validator")
+	}
+	if !p.DurableRevocations {
+		missing = append(missing, "durable revocation registry")
+	}
+	return missing
+}
+
+// ExecutionProfile introspects the harness wiring. It never reports a control
+// as present unless the concrete object proves it: an in-memory receipt store,
+// revocation registry or daily counter is not accepted as durable.
+func (h *Harness) ExecutionProfile() ExecutionProfile {
+	p := ExecutionProfile{RPSProcessLocal: true, ConcurrencyProcessLocal: true}
+	p.Auditor = h.auditor != nil
+	if s, ok := h.receipts.(interface{ Durable() bool }); ok {
+		p.DurableReceipts = s.Durable()
+	}
+	if r, ok := h.revocations.(interface{ Durable() bool }); ok {
+		p.DurableRevocations = r.Durable()
+	}
+	if h.egress != nil {
+		p.GrantValidator = h.egress.validator != nil
+		if d, ok := h.egress.broker.(capability.DurableBroker); ok {
+			p.DurableDailyQuota = d.Durable()
+		}
+		if scoped, ok := h.egress.broker.(interface{ LimitScope() capability.LimitScope }); ok {
+			scope := scoped.LimitScope()
+			p.RPSProcessLocal = !scope.RPS
+			p.ConcurrencyProcessLocal = !scope.Concurrency
+		}
+	}
+	return p
+}
+
+// RequireProductionExecution fails closed when a required production control
+// is missing. The CLI calls it after wiring and before executing a tool; the
+// default harness (memory receipts, memory quota) therefore cannot be used for
+// production side effects by accident.
+func (h *Harness) RequireProductionExecution() error {
+	if missing := h.ExecutionProfile().Missing(); len(missing) > 0 {
+		return fmt.Errorf("harness: production execution is missing %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // Execute authorizes and runs one tool. The tool's RequiredAction overrides the
 // request action; a mismatched non-empty action is rejected. The tool is never
 // called unless the gateway returns ALLOW and Authorize passes.
@@ -890,6 +1024,14 @@ func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.Evalu
 	if (spec.ReadsFiles || spec.WritesFiles) && h.workspace == nil {
 		return domain.ActionDecision{}, ToolResult{}, fmt.Errorf(
 			"harness: file tool %s requires a workspace", toolName)
+	}
+	var writes *scopedWorkspace
+	if spec.WritesFiles {
+		var werr error
+		writes, werr = newScopedWorkspace(h.workspace, spec.WritePaths, spec.MaxWriteBytes)
+		if werr != nil {
+			return domain.ActionDecision{}, ToolResult{}, fmt.Errorf("harness: tool %s: %w", toolName, werr)
+		}
 	}
 
 	key := strings.TrimSpace(in.Request.IdempotencyKey)
@@ -1000,9 +1142,15 @@ func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.Evalu
 		// binding fields as well, so receipts written before the binding existed
 		// become fully checked after one retry.
 		if reserved != nil && reserved.Status == domain.ReceiptFailed {
+			generation := reserved.Generation
 			*reserved = newReceipt(key, decision, in, toolName, now)
+			reserved.Generation = generation
 			reserved.StartedAt = now
-			if err := h.receipts.UpdateReceipt(ctx, *reserved); err != nil {
+			if err := h.updateReceipt(ctx, reserved); err != nil {
+				if errors.Is(err, domain.ErrReceiptConflict) {
+					return domain.ActionDecision{}, ToolResult{}, fmt.Errorf(
+						"harness: receipt %s was claimed by another worker; refusing to repeat it", key)
+				}
 				return domain.ActionDecision{}, ToolResult{}, fmt.Errorf("harness: re-arm receipt: %w", err)
 			}
 		}
@@ -1021,25 +1169,35 @@ func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.Evalu
 		tc.Egress = h.egress.WithGrant(grant)
 	}
 	if spec.ReadsFiles || spec.WritesFiles {
-		tc.Workspace = h.workspace
+		tc.Workspace = readOnlyWorkspace{ws: h.workspace}
+	}
+	if spec.WritesFiles {
+		tc.Writes = writes
 	}
 	// Past this point the reservation belongs to this execution; the deferred
 	// release must not undo a charge for a tool that actually runs.
 	reservationSettled = true
 	res, err := tool.Execute(ctx, tc)
 	if err != nil {
-		reservation.Release()
+		// An error is not proof that a side effect did not happen. Every tool
+		// that can write (network, destructive, or files) defaults to AMBIGUOUS
+		// unless it proves the operation never started. AMBIGUOUS keeps the
+		// budget charged: a possibly-performed action must not be free.
+		sideEffect := spec.NetworkEgress || spec.Destructive || spec.WritesFiles
+		ambiguous := sideEffect && !errors.Is(err, domain.ErrNotSent)
+		if ambiguous {
+			reservation.Commit()
+		} else {
+			reservation.Release()
+		}
 		if reserved != nil {
-			// An error is not proof that a side effect did not happen. Network and
-			// destructive tools default to AMBIGUOUS (manual reconciliation)
-			// unless the tool proves the request never left the process.
 			reserved.Status = domain.ReceiptFailed
-			if (spec.NetworkEgress || spec.Destructive) && !errors.Is(err, domain.ErrNotSent) {
+			if ambiguous {
 				reserved.Status = domain.ReceiptAmbiguous
 			}
 			reserved.Error = err.Error()
 			reserved.UpdatedAt = h.now().UTC()
-			_ = h.receipts.UpdateReceipt(ctx, *reserved)
+			_ = h.updateReceipt(ctx, reserved)
 		}
 		return decision, ToolResult{}, err
 	}
@@ -1051,7 +1209,7 @@ func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.Evalu
 		reserved.Evidence = res.Evidence
 		reserved.Status = domain.ReceiptExecuted
 		reserved.UpdatedAt = h.now().UTC()
-		if err := h.receipts.UpdateReceipt(ctx, *reserved); err != nil {
+		if err := h.updateReceipt(ctx, reserved); err != nil {
 			return decision, res, fmt.Errorf("harness: record executed receipt: %w", err)
 		}
 	}
@@ -1063,7 +1221,7 @@ func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.Evalu
 	if reserved != nil {
 		reserved.Status = domain.ReceiptCompleted
 		reserved.UpdatedAt = h.now().UTC()
-		if err := h.receipts.UpdateReceipt(ctx, *reserved); err != nil {
+		if err := h.updateReceipt(ctx, reserved); err != nil {
 			return decision, res, fmt.Errorf("harness: complete receipt: %w", err)
 		}
 	}
@@ -1199,6 +1357,16 @@ func sameAssetID(a, b *domain.AssetID) bool {
 	return *a == *b
 }
 
+// updateReceipt applies a conditional receipt transition and advances the
+// in-memory generation only when the store accepted it.
+func (h *Harness) updateReceipt(ctx context.Context, rec *domain.ExecutionReceipt) error {
+	if err := h.receipts.UpdateReceipt(ctx, *rec); err != nil {
+		return err
+	}
+	rec.Generation++
+	return nil
+}
+
 // replay returns the recorded result without calling the tool. An EXECUTED
 // receipt gets its pending audit event written first.
 func (h *Harness) replay(ctx context.Context, rec domain.ExecutionReceipt, toolName string) (domain.ActionDecision, ToolResult, error) {
@@ -1209,7 +1377,7 @@ func (h *Harness) replay(ctx context.Context, rec domain.ExecutionReceipt, toolN
 		}
 		rec.Status = domain.ReceiptCompleted
 		rec.UpdatedAt = h.now().UTC()
-		if err := h.receipts.UpdateReceipt(ctx, rec); err != nil {
+		if err := h.updateReceipt(ctx, &rec); err != nil {
 			return decision, ToolResult{}, fmt.Errorf("harness: complete replayed receipt: %w", err)
 		}
 	}

@@ -13,6 +13,9 @@ var (
 	ErrReceiptNotFound = errors.New("execution receipt not found")
 	// ErrReceiptExists means another execution already reserved the key.
 	ErrReceiptExists = errors.New("execution receipt already exists")
+	// ErrReceiptConflict means the receipt changed after the caller read it.
+	// A conditional update failed; the caller must not overwrite the newer state.
+	ErrReceiptConflict = errors.New("execution receipt changed")
 	// ErrNotSent proves that a side effect was not started: the transport
 	// failed before any request bytes left the process. A tool that wraps its
 	// error with this sentinel opts into a retryable FAILED receipt; every other
@@ -93,6 +96,9 @@ type ExecutionReceipt struct {
 	Error     string
 	StartedAt time.Time
 	UpdatedAt time.Time
+	// Generation increments on every conditional update. A worker that read an
+	// older generation cannot overwrite a newer receipt state.
+	Generation int64
 }
 
 type ReceiptStatus string
@@ -142,6 +148,9 @@ func (r ExecutionReceipt) Validate() error {
 	}
 	if r.Actor.Kind != "" && !r.Actor.Kind.Valid() {
 		return fmt.Errorf("receipt %s: invalid actor kind %q", r.ID, r.Actor.Kind)
+	}
+	if r.Generation < 0 {
+		return fmt.Errorf("receipt %s: generation is negative", r.ID)
 	}
 	return nil
 }

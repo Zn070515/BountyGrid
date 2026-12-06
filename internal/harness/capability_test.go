@@ -28,7 +28,9 @@ func TestEgressAndProxyShareDailyCapability(t *testing.T) {
 	grant := ExecutionGrant{
 		AccountID:      "acc1",
 		ProgramID:      "p1",
-		AssetTarget:    "127.0.0.1",
+		// A host-only asset authorizes only :80/:443; the loopback test server
+		// uses an ephemeral port, so the asset names it explicitly.
+		AssetTarget:    strings.TrimPrefix(upstream.URL, "http://"),
 		AllowedMethods: map[string]struct{}{http.MethodGet: {}},
 		DailyLimit:     1,
 		ExpiresAt:      expires,
@@ -393,7 +395,7 @@ func TestEgressGrantBoundRejectsRedirect(t *testing.T) {
 	e := NewEgress(&Sandbox{AllowedHosts: []string{"127.0.0.1"}, AllowLoopback: true}).AllowUnvalidatedGrantsForTests()
 	grant := ExecutionGrant{
 		ProgramID:      "p1",
-		AssetTarget:    "127.0.0.1",
+		AssetTarget:    strings.TrimPrefix(srv.URL, "http://"),
 		AllowedMethods: map[string]struct{}{http.MethodGet: {}},
 	}
 	resp, err := e.WithGrant(grant).Get(context.Background(), srv.URL+"/start")

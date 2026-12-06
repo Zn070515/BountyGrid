@@ -145,11 +145,11 @@ func (r *Repo) CreateReceipt(ctx context.Context, rec domain.ExecutionReceipt) e
 	tag, err := r.Pool.Exec(ctx, `
 		INSERT INTO execution_receipts
 			(id, idempotency_key, decision_id, tool_name, action, program_id,
-			 status, output, error, started_at, updated_at, data)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+			 status, output, error, started_at, updated_at, data, generation)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)
 		ON CONFLICT (idempotency_key) DO NOTHING`,
 		rec.ID, rec.IdempotencyKey, rec.DecisionID, rec.ToolName, rec.Action, rec.ProgramID,
-		rec.Status, rec.Output, rec.Error, rec.StartedAt, rec.UpdatedAt, data)
+		rec.Status, rec.Output, rec.Error, rec.StartedAt, rec.UpdatedAt, data, rec.Generation)
 	if err != nil {
 		return fmt.Errorf("postgres: create receipt: %w", err)
 	}
@@ -163,20 +163,24 @@ func (r *Repo) UpdateReceipt(ctx context.Context, rec domain.ExecutionReceipt) e
 	if err := rec.Validate(); err != nil {
 		return err
 	}
-	data, err := mustJSON(rec)
+	next := rec
+	next.Generation = rec.Generation + 1
+	data, err := mustJSON(next)
 	if err != nil {
 		return err
 	}
 	tag, err := r.Pool.Exec(ctx, `
 		UPDATE execution_receipts SET
-			status=$2, output=$3, error=$4, updated_at=$5, data=$6::jsonb
-		WHERE idempotency_key=$1`,
-		rec.IdempotencyKey, rec.Status, rec.Output, rec.Error, rec.UpdatedAt, data)
+			status=$2, output=$3, error=$4, updated_at=$5, data=$6::jsonb,
+			generation=$7
+		WHERE idempotency_key=$1 AND generation=$8`,
+		rec.IdempotencyKey, rec.Status, rec.Output, rec.Error, rec.UpdatedAt, data,
+		next.Generation, rec.Generation)
 	if err != nil {
 		return fmt.Errorf("postgres: update receipt: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return domain.ErrReceiptNotFound
+		return domain.ErrReceiptConflict
 	}
 	return nil
 }

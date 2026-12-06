@@ -3,6 +3,7 @@ package capability
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -67,22 +68,80 @@ type ExecutionGrant struct {
 	AuthorizationEpoch uint64
 }
 
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	}
+	return ""
+}
+
+// effectivePort returns the explicit port, or the scheme default when the URL
+// omits it. Comparing effective ports avoids rejecting https://host:443.
+func effectivePort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		return p
+	}
+	return defaultPort(u.Scheme)
+}
+
+// splitAssetHostPort splits a bare asset into a host pattern and an optional
+// port. Bracketed IPv6 is handled; an unbracketed address with multiple colons
+// is treated as a host without a port.
+func splitAssetHostPort(raw string) (string, string) {
+	if strings.HasPrefix(raw, "[") {
+		if host, port, err := net.SplitHostPort(raw); err == nil {
+			return host, port
+		}
+		return strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]"), ""
+	}
+	if strings.Count(raw, ":") == 1 {
+		i := strings.IndexByte(raw, ':')
+		return raw[:i], raw[i+1:]
+	}
+	return raw, ""
+}
+
 // AllowsTarget checks a request URL against the grant's canonical asset and
-// path prefixes. Bare-host assets match the host only; URL assets also pin
-// scheme, port and path. Path comparison is segment-aware and canonicalized so
-// "/api" can never match "/apix", "/api-admin" or encoded traversal.
+// path prefixes. Bare-host assets match the host and authorize only the
+// scheme's default port unless the asset names a port explicitly
+// (api.example.com:8443); URL assets additionally pin scheme and path. Path
+// comparison is segment-aware and canonicalized so "/api" can never match
+// "/apix", "/api-admin" or encoded traversal.
 func (g *ExecutionGrant) AllowsTarget(u *url.URL) error {
 	if u == nil {
 		return fmt.Errorf("%w: request has no url", ErrGrantDenied)
 	}
 	target := strings.TrimSpace(g.AssetTarget)
 	host := strings.ToLower(u.Hostname())
-	// Asset values may be bare host patterns (api.example.com, *.example.com)
-	// or full URLs including a path. A bare pattern is matched against the host;
-	// a URL target additionally pins scheme and path prefix.
-	if target != "" && !strings.Contains(target, "/") && !strings.Contains(target, ":") {
-		if !rules.HostMatches(target, host) {
-			return fmt.Errorf("%w: host %s is not the approved asset %s", ErrGrantDenied, host, target)
+	// Asset values may be bare host[:port] patterns (api.example.com,
+	// *.example.com:8443) or full URLs including a path. A bare pattern is
+	// matched against the host and port; a URL target additionally pins scheme
+	// and path prefix.
+	if target != "" && !strings.Contains(target, "://") {
+		pattern, assetPort := splitAssetHostPort(target)
+		if pattern == "" {
+			return fmt.Errorf("%w: asset target %q is not a network target", ErrGrantDenied, target)
+		}
+		if !rules.HostMatches(pattern, host) {
+			return fmt.Errorf("%w: host %s is not the approved asset %s", ErrGrantDenied, host, pattern)
+		}
+		// A host-only asset authorizes the web default ports (:80/:443) only. A
+		// custom port is a separate endpoint and must be named by the asset
+		// (api.example.com:8443). This keeps a bare host from silently granting
+		// an arbitrary service on that host.
+		gotPort := u.Port()
+		if assetPort == "" {
+			if gotPort != "" && gotPort != "80" && gotPort != "443" {
+				return fmt.Errorf("%w: port %s is not approved for %s", ErrGrantDenied, gotPort, pattern)
+			}
+		} else if assetPort != effectivePort(u) {
+			return fmt.Errorf("%w: port %s is not approved (asset names %s)", ErrGrantDenied, effectivePort(u), assetPort)
 		}
 	} else if target != "" {
 		parsed, err := url.Parse(target)
@@ -97,8 +156,13 @@ func (g *ExecutionGrant) AllowsTarget(u *url.URL) error {
 		if !rules.HostMatches(parsed.Hostname(), host) {
 			return fmt.Errorf("%w: host %s is not the approved asset %s", ErrGrantDenied, host, parsed.Hostname())
 		}
-		if parsed.Port() != "" && parsed.Port() != u.Port() {
-			return fmt.Errorf("%w: port %s is not approved", ErrGrantDenied, u.Port())
+		if parsed.Port() != "" && parsed.Port() != effectivePort(u) {
+			return fmt.Errorf("%w: port %s is not approved", ErrGrantDenied, effectivePort(u))
+		}
+		// A URL asset without a port authorizes the scheme's default port. An
+		// explicit non-default port is a different endpoint.
+		if parsed.Port() == "" && u.Port() != "" && u.Port() != defaultPort(u.Scheme) {
+			return fmt.Errorf("%w: port %s is not approved for %s", ErrGrantDenied, u.Port(), parsed.Hostname())
 		}
 		if parsed.Path != "" && parsed.Path != "/" {
 			path := u.EscapedPath()

@@ -639,7 +639,7 @@ func rulePolicyFixture(t *testing.T, decision, justification string) RulePolicy 
 }
 
 func TestRulePolicyMapsNetworkDecisions(t *testing.T) {
-	req := Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 443, Method: "GET", Path: "/v1"}
+	req := Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 80, Method: "GET", Path: "/v1"}
 	cases := []struct {
 		decision string
 		want     PolicyDecision
@@ -686,7 +686,7 @@ func TestGrantPolicyAllowsGrantedTargetAndMethod(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	p := GrantPolicy{Grant: grantPolicyFixture(now.Add(time.Hour)), Now: func() time.Time { return now }}
 	decision, reason := p.Decide(context.Background(), Request{
-		Protocol: ProtocolHTTP, Host: "api.example.com", Port: 443, Method: http.MethodGet, Path: "/v1/users",
+		Protocol: ProtocolHTTP, Host: "api.example.com", Port: 80, Method: http.MethodGet, Path: "/v1/users",
 	})
 	if decision != Allow || reason == "" {
 		t.Fatalf("granted request = %s %q, want Allow", decision, reason)
@@ -697,7 +697,7 @@ func TestGrantPolicyDeniesWrongMethod(t *testing.T) {
 	now := time.Now()
 	p := GrantPolicy{Grant: grantPolicyFixture(now.Add(time.Hour)), Now: func() time.Time { return now }}
 	got, _ := p.Decide(context.Background(), Request{
-		Protocol: ProtocolHTTP, Host: "api.example.com", Port: 443, Method: http.MethodDelete, Path: "/v1/users",
+		Protocol: ProtocolHTTP, Host: "api.example.com", Port: 80, Method: http.MethodDelete, Path: "/v1/users",
 	})
 	if got != Deny {
 		t.Fatalf("wrong method = %s, want Deny", got)
@@ -708,7 +708,7 @@ func TestGrantPolicyDeniesWrongHost(t *testing.T) {
 	now := time.Now()
 	p := GrantPolicy{Grant: grantPolicyFixture(now.Add(time.Hour)), Now: func() time.Time { return now }}
 	got, _ := p.Decide(context.Background(), Request{
-		Protocol: ProtocolHTTP, Host: "evil.example.com", Port: 443, Method: http.MethodGet, Path: "/v1",
+		Protocol: ProtocolHTTP, Host: "evil.example.com", Port: 80, Method: http.MethodGet, Path: "/v1",
 	})
 	if got != Deny {
 		t.Fatalf("wrong host = %s, want Deny", got)
@@ -718,7 +718,7 @@ func TestGrantPolicyDeniesWrongHost(t *testing.T) {
 func TestGrantPolicyDeniesExpiredAndNilGrant(t *testing.T) {
 	now := time.Now()
 	expired := GrantPolicy{Grant: grantPolicyFixture(now.Add(-time.Minute)), Now: func() time.Time { return now }}
-	if got, _ := expired.Decide(context.Background(), Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 443, Method: http.MethodGet}); got != Deny {
+	if got, _ := expired.Decide(context.Background(), Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 80, Method: http.MethodGet}); got != Deny {
 		t.Fatalf("expired grant = %s, want Deny", got)
 	}
 	if got, _ := (GrantPolicy{}).Decide(context.Background(), Request{Host: "api.example.com"}); got != Deny {
@@ -727,14 +727,14 @@ func TestGrantPolicyDeniesExpiredAndNilGrant(t *testing.T) {
 	// A grant without an expiry is rejected rather than treated as unlimited.
 	noExpiry := grantPolicyFixture(time.Time{})
 	if got, _ := (GrantPolicy{Grant: noExpiry, Now: func() time.Time { return now }}).Decide(
-		context.Background(), Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 443, Method: http.MethodGet}); got != Deny {
+		context.Background(), Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 80, Method: http.MethodGet}); got != Deny {
 		t.Fatalf("zero-expiry grant = %s, want Deny", got)
 	}
 }
 
 func TestGrantPolicyDelegatesToGuardrail(t *testing.T) {
 	now := time.Now()
-	req := Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 443, Method: http.MethodGet, Path: "/v1"}
+	req := Request{Protocol: ProtocolHTTP, Host: "api.example.com", Port: 80, Method: http.MethodGet, Path: "/v1"}
 	forbidden := RulePolicy{Rules: rulePolicyFixture(t, "forbidden", "blocked by operator").Rules, Action: domain.ActionActiveHTTP}
 	p := GrantPolicy{Grant: grantPolicyFixture(now.Add(time.Hour)), Next: forbidden, Now: func() time.Time { return now }}
 	if got, _ := p.Decide(context.Background(), req); got != Deny {
