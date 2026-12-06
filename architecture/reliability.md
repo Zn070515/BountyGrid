@@ -25,7 +25,7 @@ ResearchTask (existing)
 - `Proposer` 只拿到 `ProposeInput`（session、compiled context、authorization、budget、上一步 observation/failure），拿不到 store、`sidecar.Client`、`harness.Egress` 或 `Harness`。
 - `ActionProposal` 不是 `domain.ActionRequest`，更不是 `domain.ActionDecision`。执行器必须自己走 Policy/Gateway；本包不产生 `ALLOW`。
 - `FactRecord` 的 `VERIFIED_FACT` 只是研究状态中的最高一级；它不等于 `domain.Verification.Verdict=VERIFIED`。后者的唯一权威仍是 `verify.RuleVerifier`。
-- 没有真实的模型/网络调用；`Proposer`/`Executor` 都是接口，测试使用 fake。
+- 默认没有模型/网络调用；`Proposer`/`Executor` 都是接口，测试使用 fake。可选的 `ModelProposer` 只通过 `internal/model` Router 发一次本地规划请求，仍不执行动作、不产生事实。
 
 对应调研结论：失败反馈不回显 verbatim call（arXiv:2608.23651）、上下文是策展视图而非全量页面（Context Rot / observation masking）、小模型应使用 fixed/短程流程而非长程自主 ReAct（Agentless / harness 实证研究）。
 
@@ -295,6 +295,7 @@ CandidateFinding.ToFinding()
 - `internal/reliability/claim.go`：逐级 `Promote` 与 VERIFIED_FACT gate。
 - `internal/reliability/context.go`：`Authorization`、`EvidenceView`、`ContextCompiler`、九段输出、预算裁剪、ContextHash。
 - `internal/reliability/planner.go`：`ActionProposal`、`Proposer`/`Planner`、`Executor`、`RankProposals`、`Loop`。
+- `internal/reliability/model_proposer.go`：`ModelProposer`（`UsageProposer`），把 `ProposeInput.Context.Text` 交给 Model Router，解析 1–3 个提案。固定 `PurposePlan`、temperature 0、默认 `ThinkingOff` 与 `INTERACTIVE` 档位，`DataClass` 默认 `SENSITIVE`（本地优先）；`REFUSED/EMPTY/TRUNCATED` 或非法 JSON 直接失败并返回已计费用量，不把模型输出当成计划或事实。
 - `internal/reliability/detector.go`：`FailureSignature`、`LoopDetector`/`StallDetector`、阈值、进展重置。
 - `internal/reliability/failure.go`：`FailureReport` 与安全渲染。
 - `internal/reliability/store.go`：`SessionStore`、原子 `FileSessionStore`、`Resume` 支持的 checkpoint。
@@ -308,10 +309,11 @@ CandidateFinding.ToFinding()
 - 3/5 阈值、可配置阈值、不同 args 不计重复、无进展检测、新 evidence/fact 恢复、重复 error/hypothesis 升级、token/tool 预算、Reset；
 - FailureSignature 规范化与大小写/参数顺序；FailureReport 不含原始参数、去重、稳定排序。
 - 执行前 `STARTED` checkpoint、执行后 `ReplaceAttempt`（身份不可改写）、崩溃残留转 `INTERRUPTED`、同 tool+args 不重放、`Resume` 标记 in-flight、上下文显示 `outcome_unknown`。
+- `ModelProposer` 的请求控制（PLAN、temperature 0、ThinkingOff、INTERACTIVE、默认 SENSITIVE）、JSON 解析/1–3 条截断、拒答/非法输出拒绝并计费、真实 Qwen4 的 opt-in smoke，以及 `VerifiedFactGoal` 在真实模型提案下于一步后 `COMPLETED`。
 
 ## 10. 残余限制
 
-- 没有真实模型适配器；`Proposer`/`Executor` 由调用方实现。模型身份、量化、chat template、tool protocol 等 serving metadata 仍属于 `internal/model`/trace 的后续工作。
+- `ModelProposer` 已接入 Model Router，但生产 loop 仍由调用方组装；本仓库还没有一个长期运行的 research worker。`Executor` 仍由调用方实现，且必须继续走 Policy/Action Gateway。模型身份、量化、chat template、tool protocol 的 serving metadata 仍属于 `internal/model`/trace 的后续工作。
 - `EvidenceView` 由调用方策展；本包不负责从 `Evidence`/`ObservedFact` 自动生成视图，也不做 LLM summarization。它保证“视图有界、ID 稳定、无 raw 页面字段”。
 - 检测器是启发式：阈值和“无进展”定义可由上层配置；它不替代人工复核，也不产生 `VERIFIED`。
 - 研究状态默认是内存结构；`FileSessionStore` 提供单机 JSON 持久化、revision CAS 与 checkpoint，但尚未接入 PostgreSQL/跨进程 trace。文件锁是单机 advisory lock：NFS/多主机共享目录不保证单写者；跨主机长期应迁移到 PostgreSQL 行锁/租约。

@@ -105,6 +105,10 @@ vLLM + `--reasoning-parser qwen4`，Strata 的实现不同，但“默认给多�
   `VerifiedFactGoal()` 直接以 `VERIFIED_FACT`（含完成回执与 VERIFIED 验证）为完成条件。
 - 基准 adapter 新增“无 tool call 强制重试一次”，并记录 `forced_tool_retries`；
   runner 修复相对路径与依赖错误 baseline。
+- 新增 `reliability.ModelProposer`：通过 Model Router 生成 1–3 个提案，
+  固定 PLAN/temperature 0/ThinkingOff/INTERACTIVE，默认 SENSITIVE；拒答、
+  空答案、截断或非法 JSON 直接失败并保留已计费用量。真实 Qwen4 smoke：291 in /
+  105 out，0.87 s，返回合法 `READ_SCOPE`。
 - `run_task.py` 新增 `{allowed_files}` 占位符；硬套件把 allowlist 传给 adapter，
   越界写在执行前被拒绝。t31/t32 重跑后 on 2/2、off 1/2（t32 off 仍 STEP_CAP）。
 
