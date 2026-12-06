@@ -441,6 +441,63 @@ func TestFileSessionStoreConcurrentSavesHaveOneWinner(t *testing.T) {
 type failingSessionStore struct{ err error }
 
 func (f failingSessionStore) Save(context.Context, *ResearchSession) error { return f.err }
+
+func (f failingSessionStore) Claim(context.Context, string) (SessionLease, error) {
+	return noopLease{}, nil
+}
+
+func TestFileSessionStoreClaimIsExclusive(t *testing.T) {
+	store, err := NewFileSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Claim(context.Background(), "sess-claim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Claim(context.Background(), "sess-claim"); !errors.Is(err, ErrSessionInUse) {
+		t.Fatalf("second claim err = %v, want ErrSessionInUse", err)
+	}
+	first.Release()
+	first.Release() // idempotent
+	second, err := store.Claim(context.Background(), "sess-claim")
+	if err != nil {
+		t.Fatalf("claim after release: %v", err)
+	}
+	second.Release()
+}
+
+func TestLoopRunRequiresExclusiveSessionLease(t *testing.T) {
+	store, err := NewFileSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := loopSession(t)
+	held, err := store.Claim(context.Background(), session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, err := NewLoop(LoopConfig{
+		Proposer: &fakeProposer{fn: func(ProposeInput) ([]ActionProposal, error) {
+			return []ActionProposal{testProposal(domain.ActionViewRules, 0.9)}, nil
+		}},
+		Executor:      &fakeExecutor{},
+		Authorization: loopAuthorization(),
+		MaxSteps:      1,
+		Store:         store,
+		Now:           fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(context.Background(), session); !errors.Is(err, ErrSessionInUse) {
+		t.Fatalf("run without the lease err = %v, want ErrSessionInUse", err)
+	}
+	held.Release()
+	if _, err := loop.Run(context.Background(), session); err != nil {
+		t.Fatalf("run after release: %v", err)
+	}
+}
 func (f failingSessionStore) Load(context.Context, string) (*ResearchSession, error) {
 	return nil, f.err
 }

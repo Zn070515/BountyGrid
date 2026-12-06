@@ -59,6 +59,7 @@ type ResearchSession struct {
 - `Add*` 方法先校验再追加；`Validate` 检查时间顺序、重复事实/observation ID、证据 ID 非空以及敏感值。
 - `SessionStore` + `FileSessionStore`（`store.go`）把 session 持久化为 `0600`、原子写入（temp + rename）的 JSON；文件名使用 base64url 编码的 session ID，因此 `sess/...` 这类含 `/` 的默认 ID 也可落盘。`LoopConfig.Store` 默认必需：`NewLoop` 在 Store 为 nil 且没有显式设置 `AllowEphemeral=true` 时拒绝，避免生产 Worker 因漏配而失去崩溃恢复。Store 非空时，循环在**每个已记录 step 之后和退出时** checkpoint；持久化失败会中止运行，不静默继续。
 - `ResearchSession.Revision` 是持久化乐观并发版本：`Save` 在 `SELECT` 读到的 revision 与内存不一致时返回 `ErrSessionConflict`，成功写入后递增。`FileSessionStore` 用 per-session `.lock` 文件 + OS advisory lock（Unix `flock`、Windows `LockFileEx`）把 read-compare-write 串行化；持有进程死亡时内核自动释放，不按 mtime 抢锁，因此不会出现两个恢复者互相删锁后同时进入 CAS。旧快照不能覆盖新 Attempts/Budget/Evidence。它仍是单机原型，不是多 Worker 权威存储。
+- **执行所有权（`.run.lock`）**：revision CAS 只防丢失更新，不能阻止两个 Worker 各自加载同一快照并执行不同步骤。`SessionLeaseStore.Claim(id)` 在 `Loop.Run` 开始、检查/标记 INTERRUPTED 之前取得整段执行的独占租约，`Run` 返回时释放；第二个 Worker 立即得到 `ErrSessionInUse`，而不是阻塞到第一个结束后用旧快照继续。租约同样是 OS advisory lock，持有进程死亡即释放；`NewLoop` 拒绝无法提供 `Claim` 的 Store（测试用 no-op lease 显式实现）。
 
 ### 2.2 Budget
 
@@ -198,7 +199,7 @@ type Executor interface {
   - `NeedsAsset()` 动作必须有 authorization 提供的权威 asset，且 proposal 的 asset 必须一致；模型不能自带 asset；
   - proposal 参数必须是合法 JSON 且不含敏感值（普通扫描 + JSON 去引号扫描，覆盖 `"token":"..."` 形态）。
   - 排序：confidence 降序 → estimated cost 升序 → 原始顺序。
-- `Loop.Run` 每轮：`Compile` → `Propose`（若实现 `UsageProposer`，同时返回输入/输出 token）→ 把 usage 计入 `session.Budget`（即使 proposer 同时返回 error，已报告的 usage 也先入账，避免超时计费漏记），若达到 `MaxTokens` 立即停止且不执行本轮提案 → `RankProposals` → 过滤“同 tool+args 已 `INTERRUPTED`”的提案 → 取第 1 个 → 消耗 step/tool-call → **写 `STARTED` attempt 并 checkpoint** → `Executor.Execute` → 用 `ReplaceAttempt` 记录 observation/fact/failure → `LoopDetector.Observe` → 下一轮重新编译。
+- `Loop.Run` 每轮：`Compile` → `Propose`（若实现 `UsageProposer`，同时返回输入/输出 token）→ 把 usage 计入 `session.Budget`（即使 proposer 同时返回 error，已报告的 usage 也先入账，避免超时计费漏记）；proposer 报错时先用脱离取消的 context 把这次 usage checkpoint 到 Store，再返回错误，避免“已计费但未持久化”。`LoopConfig.RequireProposerUsage` 让生产接线拒绝不实现 `UsageProposer` 的模型 proposer，使 Session Budget 能与 `ModelCallAttempt` 对账。若达到 `MaxTokens` 立即停止且不执行本轮提案 → `RankProposals` → 过滤“同 tool+args 已 `INTERRUPTED`”的提案 → 取第 1 个 → 消耗 step/tool-call → **写 `STARTED` attempt 并 checkpoint** → `Executor.Execute` → 用 `ReplaceAttempt` 记录 observation/fact/failure → `LoopDetector.Observe` → 下一轮重新编译。
 - 进入新一轮 `Run`（或 `Resume`）时，任何残留 `STARTED` 会先转为 `INTERRUPTED`；上下文在 `FAILED APPROACHES` 中显示 `outcome_unknown do_not_repeat`。重放被阻止是 fail-safe：崩溃可能发生在工具已产生副作用之后。
 - 不存在“模型一次返回长程 plan 并自行执行”的路径；plan 只能体现为每步 1–3 个候选。
 - 执行错误不会中止循环：错误被转成 `FailureSignature`，写入 attempt，并进入下一轮上下文；只有 context/配置/状态校验错误才返回 error。
@@ -284,6 +285,7 @@ CandidateFinding.ToFinding()
 - 工具执行前必须存在可恢复的 `STARTED` attempt；残留的 `STARTED` 只能转为 `INTERRUPTED`，不能自动重放同一 tool+args。
 - 每次 Proposer 推理的 token 必须计入会话预算；达到上限后不得执行本轮提案。
 - 持久化保存必须是 revision CAS；旧快照不能覆盖新快照。Store 默认必需，只有显式 `AllowEphemeral` 才能省略。
+- 同一 Session 的整个 `Run` 必须持有独占执行租约；revision CAS 不能替代执行所有权。租约被占用时必须失败而非排队执行旧快照。
 
 ## 9. 当前实现与测试
 
