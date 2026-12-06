@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 
 BASE = "http://127.0.0.1:8080/v1"
-MODEL = "qwen3.8-flash-next-iq3_s"
+MODEL = os.environ.get("BENCH_MODEL", "qwen4-35b-a3b-balanced")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("BENCH_SCHEMA_OUT") or os.path.join(HERE, "..", "runs", "schema.jsonl")
 SUMMARY = os.environ.get("BENCH_SCHEMA_SUMMARY") or os.path.join(HERE, "..", "runs", "schema-summary.json")

@@ -1,0 +1,47 @@
+{
+  "generated_at": "2026-12-06T11:36:22Z",
+  "model": "qwen4-35b-a3b-balanced",
+  "reps": 1,
+  "tasks": 1,
+  "paired": {
+    "overall": {
+      "on": {
+        "runs": 1,
+        "success_rate": 1.0,
+        "median_wall_s": 2.5,
+        "median_input_tokens": 5467,
+        "median_output_tokens": 277,
+        "median_steps": 6
+      },
+      "off": {
+        "runs": 1,
+        "success_rate": 1.0,
+        "median_wall_s": 3.3,
+        "median_input_tokens": 6966,
+        "median_output_tokens": 366,
+        "median_steps": 7
+      }
+    },
+    "bootstrap_success_diff_on_minus_off": {
+      "observed": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "tasks": 1
+    },
+    "per_task": {
+      "t01_calc_fix": {
+        "on": {
+          "success": 1,
+          "runs": 1
+        },
+        "off": {
+          "success": 1,
+          "runs": 1
+        }
+      }
+    }
+  },
+  "scope_ab": {}
+}

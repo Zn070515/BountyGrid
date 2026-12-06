@@ -27,7 +27,7 @@ _spec.loader.exec_module(rt)
 
 ADAPTER = str(HERE / "agent_openai_tools.py")
 BASE = "http://127.0.0.1:8080/v1"
-MODEL = "qwen3.8-flash-next-iq3_s"
+MODEL = os.environ.get("BENCH_MODEL", "qwen4-35b-a3b-balanced")
 RUNS = HERE.parent / "runs"
 OUT = Path(os.environ.get("BENCH_OUT") or (RUNS / "paired_2026-11-02.jsonl"))
 SUMMARY = Path(os.environ.get("BENCH_SUMMARY") or (RUNS / "paired-summary.json"))

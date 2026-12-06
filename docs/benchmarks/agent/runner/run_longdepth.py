@@ -25,9 +25,10 @@ import urllib.request
 import uuid
 
 BASE = "http://127.0.0.1:8080/v1"
-MODEL = "qwen3.8-flash-next-iq3_s"
+MODEL = os.environ.get("BENCH_MODEL", "qwen4-35b-a3b-balanced")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("BENCH_DEPTH_OUT") or os.path.join(HERE, "..", "runs", "longdepth.jsonl")
+SUMMARY = os.environ.get("BENCH_DEPTH_SUMMARY") or os.path.join(HERE, "..", "runs", "longdepth-summary.json")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 FILLER = (
@@ -242,7 +243,7 @@ def main():
             "median_decode": med([r["predicted_per_second"] for r in sel]),
         }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    with open(os.path.join(HERE, "..", "runs", "longdepth-summary.json"), "w", encoding="utf-8") as fh:
+    with open(SUMMARY, "w", encoding="utf-8") as fh:
         json.dump({"aggregate": summary, "runs": rows}, fh, ensure_ascii=False, indent=2)
 
 

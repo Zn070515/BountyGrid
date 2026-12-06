@@ -25,7 +25,7 @@ FIXTURE = ROOT / "benchmark" / "fixtures" / "longlib"
 RUNS = ROOT / "runs"
 ADAPTER = HERE / "agent_openai_tools.py"
 BASE = "http://127.0.0.1:8080/v1"
-MODEL = "qwen3.8-flash-next-iq3_s"
+MODEL = os.environ.get("BENCH_MODEL", "qwen4-35b-a3b-balanced")
 PY = sys.executable
 
 STAGE_PROMPTS = [
@@ -73,7 +73,9 @@ def changed_files(work):
     return sorted(files)
 
 
-def one_run(no_thinking):
+def one_run(no_thinking, out_path=None, summary_path=None):
+    out_path = Path(out_path) if out_path else RUNS / "multiturn_longlib.jsonl"
+    summary_path = Path(summary_path) if summary_path else RUNS / "multiturn-summary.json"
     tmp = tempfile.mkdtemp(prefix="multiturn_longlib_")
     work = Path(tmp) / "work"
     shutil.copytree(FIXTURE, work)
@@ -112,7 +114,8 @@ def one_run(no_thinking):
             "changed_files": changed_files(work),
             "full_output_tail": (full["stdout"] + full["stderr"])[-1500:],
         }
-        with (RUNS / "multiturn_longlib.jsonl").open("a", encoding="utf-8") as fh:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         return record
     finally:
@@ -122,11 +125,16 @@ def one_run(no_thinking):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-thinking", action="store_true")
+    ap.add_argument("--out", default="")
+    ap.add_argument("--summary", default="")
     args = ap.parse_args()
     RUNS.mkdir(parents=True, exist_ok=True)
-    (RUNS / "multiturn_longlib.jsonl").write_text("", encoding="utf-8")
-    record = one_run(args.no_thinking)
-    (RUNS / "multiturn-summary.json").write_text(
+    out_path = Path(args.out) if args.out else RUNS / "multiturn_longlib.jsonl"
+    summary_path = Path(args.summary) if args.summary else RUNS / "multiturn-summary.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("", encoding="utf-8")
+    record = one_run(args.no_thinking, out_path=out_path, summary_path=summary_path)
+    summary_path.write_text(
         json.dumps([record], ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(record, ensure_ascii=False, indent=2))
 

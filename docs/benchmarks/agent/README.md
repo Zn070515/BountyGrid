@@ -80,7 +80,18 @@ commits and exact mutations are in [`PROVENANCE.md`](PROVENANCE.md).
 | t23 | ArtFlow `common/private_test_questionnaire.py` | medium | advancement rounds and file-policy integration |
 | t22 | ArtFlow `scripts/verify_private_test_package.py` | hard | PII guard in vote CSV |
 
-t17–t21 use ArtFlow's Django virtualenv for acceptance; see PROVENANCE.
+t17–t23 use a benchmark-local Django virtualenv for acceptance, not the
+ArtFlow project venv (which no longer ships Django). Rebuild it offline from the
+uv cache with:
+
+```powershell
+uv venv docs/benchmarks/agent/.benchvenv --python 3.12
+# install django (plus asgiref/sqlparse/tzdata) from the local uv cache, or:
+uv pip install --python docs/benchmarks/agent/.benchvenv/Scripts/python.exe django
+```
+
+The task JSONs point at `.benchvenv/Scripts/python.exe`; `.benchvenv/`
+self-ignores via its own `.gitignore`. See PROVENANCE for the original sources.
 
 ## Long-horizon experiments
 
@@ -152,7 +163,7 @@ public + hidden, mock fails, and each baseline control is valid.
 Run them on the Strata IQ3_S baseline with:
 
 ```powershell
-$adapter = 'python -I -X utf8 runner\agent_openai_tools.py --workdir {workdir} --prompt-env BENCH_PROMPT --base-url http://127.0.0.1:8080/v1 --model qwen3.8-flash-next-iq3_s --max-steps 60'
+$adapter = 'python -I -X utf8 runner\agent_openai_tools.py --workdir {workdir} --prompt-env BENCH_PROMPT --base-url http://127.0.0.1:8080/v1 --model qwen4-35b-a3b-balanced --max-steps 60'
 python -I -X utf8 runner\run_task.py --tasks t28_inventory_multifile t29_invoice_rounding t30_stats_feature t31_concurrent_queue t32_fast_pairs t33_grouping_capability t34_vote_ranking --arm external --sandbox docker --agent-backend adapter --agent-cmd "$adapter"
 ```
 
@@ -161,6 +172,17 @@ future work. Design rationale and sources: [`hard-suite-2026-11-02.md`](hard-sui
 
 ## Harness fixes (2026-11-02)
 
+- **Missed-tool-call retry (2026-12-06).** If a coding turn ends with no tool
+  call and the turn has made none yet, the adapter appends one explicit
+  "call a tool now" message and retries once. The count is recorded as
+  `forced_tool_retries` in `agent_usage.json`; a legitimate tool-free final
+  answer after earlier tool calls is not retried.
+- **Runner path and baseline fixes (2026-12-06).** Relative `.py` agent paths
+  are resolved against the benchmark directory before the command runs with
+  `cwd=work`. A baseline whose output contains `ModuleNotFoundError`,
+  `No module named`, `Cannot find module`, `MODULE_NOT_FOUND`,
+  `ERR_MODULE_NOT_FOUND` or `Cannot find package` is an invalid control
+  (`baseline_valid=false`), not an expected fixture failure.
 - **Split success metrics.** `run_task.py` now records `functional_pass`,
   `scope_pass`, `agent_completed`, `step_cap_hit` and `overall_success`;
   `success` means functional + scope + the agent ended normally (not a step
@@ -288,7 +310,7 @@ python -I -X utf8 docs\benchmarks\agent\runner\run_task.py --tasks t33_grouping_
 
 ## Run the paired study
 
-Start Strata serving `qwen3.8-flash-next-iq3_s` on `127.0.0.1:8080/v1`, then:
+Start Strata serving `qwen4-35b-a3b-balanced` on `127.0.0.1:8080/v1`, then:
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
