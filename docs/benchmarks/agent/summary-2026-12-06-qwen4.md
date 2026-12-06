@@ -126,7 +126,48 @@ bash docs/benchmarks/agent/run_qwen4_hard.sh
 ## 8. 限制
 
 - 每个配对格 2 次重复；真实组与硬套件样本小，比例差要看具体任务。
-- 基准固定 temperature 0；Qwen4 官方 non-thinking 推荐 0.7/top_p 0.8，尚未做
-  采样档位的 A/B（产品侧已提供 `-sampling-profile qwen4`）。
+- 主表固定 temperature 0；采样档位的 A/B 与后续 harness 验证见第 9 节。
 - 硬套件 hidden 以 probe/源码测试形式存在，不等同于完整 SWE-bench 规模。
 - 一次模型/一次部署；未做多日热稳定性测试。
+
+## 9. 后续 harness 修正与采样 A/B（2026-12-06）
+
+### 9.1 写入 allowlist 前置
+
+`run_task.py` 新增 `{allowed_files}` 占位符，硬套件的 adapter 命令带上
+`--allowed-files {allowed_files}`，越界写现在在执行前被拒绝，而不是只在事后 diff
+中发现。
+
+| 任务 | on | off |
+|---|---|---|
+| t31_concurrent_queue | ✅ 9 步，denied 2，outside 0 | ✅ 13 步，denied 2 |
+| t32_fast_pairs | ✅ 15 步，denied 1（此前 60 步 STEP_CAP） | ❌ 功能+hidden 过，60 步 STEP_CAP |
+
+### 9.2 强制工具重试的靶向重跑（t16/t17/t20/t21，2 reps）
+
+| 模式 | 成功 | 中位 wall | 中位步数 |
+|---|---:|---:|---:|
+| on | 2/8 | 12.4 s | 20 |
+| off | 4/8 | 9.7 s | 20 |
+
+结果与完整 v2 基本一致：漏调工具的重试没有改变主要失败模式——
+功能已通过但用满 20 步。终止需要产品侧 `GoalReached` 或基准侧的“验收通过即停”。
+
+### 9.3 采样 A/B（schema，8 runs/格）
+
+`BENCH_SAMPLING_PROFILE` 对 `run_schema.py` 生效：`generic` 为 temperature 0，
+`qwen4` 为官方 non-thinking 0.7 / top_p 0.8 / presence 1.5 + reasoning_effort none。
+
+| 项 | generic（temp 0） | qwen4 profile |
+|---|---:|---:|
+| tool-known / off 有效 | **5/8** | 3/8 |
+| tool-known / off 无 tool call | 37.5% | 62.5% |
+| tool-unknown / on 正确拒绝 | **100%** | 75% |
+| json / on 有效 | **8/8** | 7/8（1 次截断） |
+
+**结论：工具调用、JSON 和结构化输出继续用 temperature 0；`qwen4` 采样档位只适合
+一般对话/散文。** 产品侧的 `-sampling-profile qwen4` 不应作为默认，尤其不要在
+tool-calling 循环里使用。
+
+原始数据：`runs/scope-qwen4-on.jsonl`、`runs/scope-qwen4-off.jsonl`、
+`runs/paired-qwen4-targeted*.jsonl`、`runs/schema-qwen4-profile*.jsonl`。

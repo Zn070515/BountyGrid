@@ -76,6 +76,10 @@ vLLM + `--reasoning-parser qwen4`，Strata 的实现不同，但“默认给多�
    执行前 allowlist 拦截，后者需要预算感知的 wrap-up。
 4. **真实任务组首轮结果无效**：ArtFlow 的 `.venv` 已丢失 Django，t17/t18/t20/t21
    的验收是 ImportError 而非模型失败。已建独立 `.benchvenv`（Django 6.0.8）并重跑。
+5. **官方 non-thinking 采样不适合工具/JSON。** 8 次/格 A/B：temperature 0 对
+   tool-known/off 是 5/8，官方 0.7/0.8/1.5 是 3/8；未知工具正确拒绝 100% vs 75%；
+   json/on 8/8 vs 7/8。工具、JSON、结构化调用保持 temperature 0，`qwen4` 档位只
+   用于一般对话/散文。
    修复后：**on 10/18、off 14/18**。on 的 8 次失败中 **5 次功能已通过但用满 20 步**，
    3 次功能失败；off 的 4 次失败中 2 次是步数上限、2 次功能失败。
    Qwen4 的主要问题从“改不对”变成“改对了但不会停”——需要终止/循环检测，
@@ -101,6 +105,8 @@ vLLM + `--reasoning-parser qwen4`，Strata 的实现不同，但“默认给多�
   `VerifiedFactGoal()` 直接以 `VERIFIED_FACT`（含完成回执与 VERIFIED 验证）为完成条件。
 - 基准 adapter 新增“无 tool call 强制重试一次”，并记录 `forced_tool_retries`；
   runner 修复相对路径与依赖错误 baseline。
+- `run_task.py` 新增 `{allowed_files}` 占位符；硬套件把 allowlist 传给 adapter，
+  越界写在执行前被拒绝。t31/t32 重跑后 on 2/2、off 1/2（t32 off 仍 STEP_CAP）。
 
 ### 3.2 建议的下一批（按优先级）
 

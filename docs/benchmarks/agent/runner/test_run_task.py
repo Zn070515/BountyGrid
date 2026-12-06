@@ -62,3 +62,21 @@ class OraclePatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class AgentCommandPlaceholderTests(unittest.TestCase):
+    def test_allowed_files_workdir_and_prompt(self):
+        spec = {"prompt": 'say "hi"', "allowed_files": ["a.py", "b.py"]}
+        cmd = rt.format_agent_cmd(
+            "python runner/agent_openai_tools.py --workdir {workdir} "
+            "--prompt {prompt} --allowed-files {allowed_files}",
+            Path("C:/tmp/work"), spec)
+        self.assertIn("--allowed-files a.py,b.py", cmd)
+        self.assertIn("--workdir C:\tmp\work", cmd)
+        self.assertIn("say 'hi'", cmd)
+        self.assertIn(str(rt.ROOT / "runner" / "agent_openai_tools.py"), cmd)
+
+    def test_empty_allowlist_is_empty_string(self):
+        cmd = rt.format_agent_cmd("--allowed-files {allowed_files}",
+                                  Path("C:/tmp/work"), {"prompt": "p"})
+        self.assertEqual(cmd, "--allowed-files ")
