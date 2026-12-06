@@ -88,6 +88,11 @@ type ActionDecision struct {
 	// RuleSetFingerprint identifies the exact rule set used for the decision. A
 	// later Authorize with a different rule set must not ride this approval.
 	RuleSetFingerprint string
+	// EngagementID/EngagementHash record the operator authorization that made
+	// an ACTIVE_HTTP decision executable. AuthorizeWith requires the same
+	// engagement content hash and a fresh Allows() check.
+	EngagementID   string
+	EngagementHash string
 	// RequestParameters preserves the exact parameter bytes supplied by the
 	// caller. PostgreSQL JSONB normalizes JSON whitespace/key order, so the
 	// nested Request.Parameters cannot be used to re-validate an approval hash.

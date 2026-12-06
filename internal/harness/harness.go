@@ -1105,7 +1105,7 @@ func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.Evalu
 	}()
 	if err := h.gate.AuthorizeWith(ctx, decision.ID, gateway.AuthorizeInput{
 		UsageToday: in.UsageToday, BudgetSpent: in.BudgetSpent,
-		Environment: in.Environment, Now: in.Now,
+		Environment: in.Environment, Engagement: in.Engagement, Now: in.Now,
 	}); err != nil {
 		reservation.Release()
 		reservationSettled = true

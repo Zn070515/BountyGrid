@@ -30,6 +30,7 @@ type researchOptions struct {
 	ProgramID      string
 	Objective      string
 	AuthzFile      string
+	EngagementFile string
 	PromotionFile  string
 	EvidenceIDs    string
 	MaxSteps       int
@@ -56,6 +57,7 @@ func parseResearchOptions(args []string) (researchOptions, error) {
 	fs.StringVar(&o.ProgramID, "program", "", "program ID for a new session")
 	fs.StringVar(&o.Objective, "objective", "", "short sanitized research objective")
 	fs.StringVar(&o.AuthzFile, "authz", "", "JSON file with account_id, program_id and allowed_actions")
+	fs.StringVar(&o.EngagementFile, "engagement", "", "operator-signed engagement JSON for bounded active testing")
 	fs.StringVar(&o.PromotionFile, "promotion", "", "optional verify-file whose VERIFIED result is promoted after the first successful step")
 	fs.StringVar(&o.EvidenceIDs, "evidence", "", "comma-separated evidence IDs to show the planner")
 	fs.IntVar(&o.MaxSteps, "max-steps", 5, "maximum loop steps")
@@ -73,8 +75,8 @@ func parseResearchOptions(args []string) (researchOptions, error) {
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
-	if strings.TrimSpace(o.AuthzFile) == "" {
-		return o, errors.New("research: -authz is required")
+	if strings.TrimSpace(o.AuthzFile) == "" && strings.TrimSpace(o.EngagementFile) == "" {
+		return o, errors.New("research: -authz or -engagement is required")
 	}
 	if o.MaxSteps <= 0 {
 		return o, errors.New("research: -max-steps must be positive")
@@ -98,8 +100,8 @@ func parseResearchOptions(args []string) (researchOptions, error) {
 		if strings.TrimSpace(o.TaskID) == "" {
 			return o, errors.New("research: a new session requires -task")
 		}
-		if strings.TrimSpace(o.ProgramID) == "" {
-			return o, errors.New("research: a new session requires -program")
+		if strings.TrimSpace(o.ProgramID) == "" && strings.TrimSpace(o.EngagementFile) == "" {
+			return o, errors.New("research: a new session requires -program or -engagement")
 		}
 	}
 	if strings.TrimSpace(o.Endpoint) == "" || strings.TrimSpace(o.ProviderModel) == "" {
@@ -252,7 +254,7 @@ func (s *staticPromotionSource) Verification(context.Context, reliability.Action
 // normal Action Gateway before the loop, so the planner sees the program's
 // authoritative assets from the first step. DENY is not fatal: the loop can
 // still work from stored evidence.
-func prefetchAssetList(ctx context.Context, h *harness.Harness, session *reliability.ResearchSession, authz reliability.Authorization, programID domain.ProgramID, now time.Time) error {
+func prefetchAssetList(ctx context.Context, h *harness.Harness, session *reliability.ResearchSession, authz reliability.Authorization, programID domain.ProgramID, engagement *domain.EngagementAuthorization, now time.Time) error {
 	req := domain.ActionRequest{
 		ID:        reliability.StableID("prefetch", session.ID, string(programID), now.Format(time.RFC3339Nano)),
 		Actor:     domain.ActorRef{Kind: domain.ActorHarness, ID: "research-prefetch"},
@@ -260,7 +262,9 @@ func prefetchAssetList(ctx context.Context, h *harness.Harness, session *reliabi
 		Action: domain.ActionReadScope, Parameters: []byte(`{}`),
 		Purpose: "research", RequestedAt: now,
 	}
-	decision, result, err := h.Execute(ctx, "list_assets", gateway.EvaluateInput{Request: req, Now: now})
+	decision, result, err := h.Execute(ctx, "list_assets", gateway.EvaluateInput{
+		Request: req, Engagement: engagement, Now: now,
+	})
 	if err != nil {
 		var denied harness.DeniedError
 		if errors.As(err, &denied) {
@@ -290,9 +294,41 @@ func runResearch(ctx context.Context, args []string) error {
 		return err
 	}
 	now := time.Now().UTC()
-	authz, err := loadResearchAuthz(opts.AuthzFile, opts.ProgramID, now)
-	if err != nil {
-		return err
+	var authz reliability.Authorization
+	var engagement *domain.EngagementAuthorization
+	if opts.EngagementFile != "" {
+		engagement, err = loadEngagement(opts.EngagementFile)
+		if err != nil {
+			return err
+		}
+		if opts.ProgramID != "" && domain.ProgramID(opts.ProgramID) != engagement.ProgramID {
+			return fmt.Errorf("research: engagement program %s does not match -program %s", engagement.ProgramID, opts.ProgramID)
+		}
+		if !engagement.ExpiresAt.After(now) {
+			return errors.New("research: engagement is already expired")
+		}
+		opts.ProgramID = string(engagement.ProgramID)
+		if opts.AuthzFile != "" {
+			fileAuthz, aerr := loadResearchAuthz(opts.AuthzFile, opts.ProgramID, now)
+			if aerr != nil {
+				return aerr
+			}
+			if fileAuthz.AccountID != engagement.AccountID || fileAuthz.ProgramID != engagement.ProgramID {
+				return errors.New("research: -authz account/program does not match the engagement")
+			}
+		}
+		authz = reliability.Authorization{
+			AccountID: engagement.AccountID, ProgramID: engagement.ProgramID,
+			AssetIDs:       append([]domain.AssetID(nil), engagement.AssetIDs...),
+			AllowedActions: append([]domain.Action(nil), engagement.AllowedActions...),
+			ExpiresAt:      engagement.ExpiresAt,
+			Summary:        "engagement " + string(engagement.ID),
+		}
+	} else {
+		authz, err = loadResearchAuthz(opts.AuthzFile, opts.ProgramID, now)
+		if err != nil {
+			return err
+		}
 	}
 	programID := authz.ProgramID
 	if strings.TrimSpace(opts.ProgramID) == "" {
@@ -346,6 +382,14 @@ func runResearch(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("research: load program %s: %w", programID, err)
 	}
+	if engagement != nil {
+		for _, id := range engagement.AssetIDs {
+			asset, _, ok := program.Scope.ResolveAsset(id)
+			if !ok || program.Scope.CheckAsset(asset) != domain.ScopeMatchIncluded {
+				return fmt.Errorf("research: engagement asset %s is not in the program's granted scope", id)
+			}
+		}
+	}
 	allowedEvidence := researchEvidenceIDs(program, opts.EvidenceIDs)
 	if len(allowedEvidence) == 0 {
 		return errors.New("research: no evidence IDs (run sync -persist or pass -evidence)")
@@ -382,6 +426,21 @@ func runResearch(ctx context.Context, args []string) error {
 		}
 		toolNames = append(toolNames, "list_assets")
 	}
+	if engagement != nil {
+		httpTool, err := research.NewHTTPTool(research.HTTPToolConfig{
+			Name: "http_request", Platform: program.Platform,
+			Recorder:    &httpEvidenceRecorder{repo: repo, platform: program.Platform, rawDir: opts.RawDir},
+			MaxRequests: engagement.MaxRequests, MaxRPS: engagement.MaxRPS,
+			MaxBodyBytes: engagement.MaxBodyBytes, MaxResponseBytes: 64 << 10,
+		})
+		if err != nil {
+			return err
+		}
+		if err := reg.Register(httpTool); err != nil {
+			return err
+		}
+		toolNames = append(toolNames, "http_request")
+	}
 	proposer, err := reliability.NewModelProposer(reliability.ModelProposerConfig{
 		Router: router, ProgramID: programID, MaxTokens: opts.ModelMaxTokens,
 		Tools: toolNames,
@@ -389,6 +448,7 @@ func runResearch(ctx context.Context, args []string) error {
 			"read_scope":   "read a stored scope evidence record",
 			"view_rules":   "read a stored rules/policy evidence record",
 			"list_assets":  "list the authoritative in-scope assets; no network request",
+			"http_request": "send one bounded GET/POST to an engagement-authorized asset",
 			"report_draft": "produce a local report draft",
 		},
 	})
@@ -418,14 +478,14 @@ func runResearch(ctx context.Context, args []string) error {
 	}
 
 	if containsTool(toolNames, "list_assets") {
-		if err := prefetchAssetList(ctx, h, session, authz, programID, time.Now().UTC()); err != nil {
+		if err := prefetchAssetList(ctx, h, session, authz, programID, engagement, time.Now().UTC()); err != nil {
 			return fmt.Errorf("research: prefetch assets: %w", err)
 		}
 	}
 	executor, err := research.NewHarnessExecutor(research.HarnessExecutorConfig{
 		Harness: h, Actor: domain.ActorRef{Kind: domain.ActorHarness, ID: "research-worker"},
 		AccountID: authz.AccountID, ProgramID: programID, Purpose: "research",
-		Now: func() time.Time { return time.Now().UTC() },
+		Engagement: engagement, Now: func() time.Time { return time.Now().UTC() },
 	})
 	if err != nil {
 		return err
