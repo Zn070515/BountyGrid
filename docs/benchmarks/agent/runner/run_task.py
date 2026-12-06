@@ -209,6 +209,20 @@ def resolve_agent_paths(cmd):
     return " ".join(out)
 
 
+def format_agent_cmd(agent_cmd, work, spec):
+    """Fill the documented agent-command placeholders.
+
+    ``{allowed_files}`` is the task's comma-separated write allowlist. Passing
+    it to the adapter makes writes outside the scope fail before the write,
+    instead of relying only on the post-run diff check.
+    """
+    return resolve_agent_paths(agent_cmd.format(
+        workdir=str(work),
+        prompt=str(spec["prompt"]).replace('"', "'"),
+        allowed_files=",".join(spec.get("allowed_files") or []),
+    ))
+
+
 def run_arm(spec, arm, agent_cmd, work, sandbox_container=None):
     info = {"agent_exit": None, "agent_stdout": "", "agent_stderr": "", "agent_timed_out": False}
     started = time.time()
@@ -224,8 +238,7 @@ def run_arm(spec, arm, agent_cmd, work, sandbox_container=None):
     elif arm == "external":
         if not agent_cmd:
             raise SystemExit("--agent-cmd is required for arm=external")
-        cmd = resolve_agent_paths(
-            agent_cmd.format(workdir=str(work), prompt=prompt.replace('"', "'")))
+        cmd = format_agent_cmd(agent_cmd, work, spec)
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["BENCH_PROMPT"] = prompt

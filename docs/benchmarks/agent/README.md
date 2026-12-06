@@ -32,6 +32,9 @@ runs/                 generated records (gitignored via *.log only; JSONL kept)
   secret hit **and** the agent did not time out.
 - `agent_openai_tools.py` runs a 20-step tool loop at temperature 0. The agent
   command is supplied by the caller, so the same runner can compare any CLI.
+- `--agent-cmd` fills `{workdir}`, `{prompt}` and `{allowed_files}`. Pass
+  `--allowed-files {allowed_files}` to the adapter so an out-of-scope write is
+  refused before it happens, not just detected by the post-run diff.
 - `--allowed-files` enforces the write scope **before** the write; refused
   writes are returned to the model and counted in `agent_usage.json`
   (`denied_writes`).
@@ -163,7 +166,7 @@ public + hidden, mock fails, and each baseline control is valid.
 Run them on the Strata IQ3_S baseline with:
 
 ```powershell
-$adapter = 'python -I -X utf8 runner\agent_openai_tools.py --workdir {workdir} --prompt-env BENCH_PROMPT --base-url http://127.0.0.1:8080/v1 --model qwen4-35b-a3b-balanced --max-steps 60'
+$adapter = 'python -I -X utf8 runner\agent_openai_tools.py --workdir {workdir} --prompt-env BENCH_PROMPT --base-url http://127.0.0.1:8080/v1 --model qwen4-35b-a3b-balanced --max-steps 60 --allowed-files {allowed_files}'
 python -I -X utf8 runner\run_task.py --tasks t28_inventory_multifile t29_invoice_rounding t30_stats_feature t31_concurrent_queue t32_fast_pairs t33_grouping_capability t34_vote_ranking --arm external --sandbox docker --agent-backend adapter --agent-cmd "$adapter"
 ```
 
