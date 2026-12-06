@@ -60,6 +60,55 @@ func validatorFixture(t *testing.T, now time.Time) (*fakeProgramStore, *MemoryRe
 	return store, rev, grant, prog
 }
 
+type fakeAccountStore struct {
+	account domain.Account
+	err     error
+}
+
+func (s *fakeAccountStore) GetAccount(_ context.Context, id domain.AccountID) (domain.Account, error) {
+	if s.err != nil {
+		return domain.Account{}, s.err
+	}
+	if s.account.ID != id {
+		return domain.Account{}, domain.ErrNotFound
+	}
+	return s.account, nil
+}
+
+func TestProgramValidatorRechecksAccountEligibility(t *testing.T) {
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	store, rev, grant, _ := validatorFixture(t, now)
+	account := domain.Account{
+		ID: "acc1",
+		Capability: domain.AccountCapability{
+			CanViewPrograms: true, CanViewScope: true, EvaluatedAt: now.Add(-time.Hour),
+		},
+	}
+	accounts := &fakeAccountStore{account: account}
+	v := ProgramValidator{Programs: store, Accounts: accounts, Revocations: rev,
+		Now: func() time.Time { return now }}
+	if err := v.ValidateGrant(context.Background(), grant); err != nil {
+		t.Fatalf("eligible account rejected: %v", err)
+	}
+
+	accounts.account.Capability.EvaluatedAt = now.Add(-25 * time.Hour)
+	if err := v.ValidateGrant(context.Background(), grant); !errors.Is(err, ErrAccountCapabilityStale) {
+		t.Fatalf("stale account err = %v, want ErrAccountCapabilityStale", err)
+	}
+
+	accounts.account.Capability.EvaluatedAt = now.Add(-time.Hour)
+	accounts.account.Capability.CanViewScope = false
+	if err := v.ValidateGrant(context.Background(), grant); !errors.Is(err, ErrAccountNotEligible) {
+		t.Fatalf("ineligible account err = %v, want ErrAccountNotEligible", err)
+	}
+
+	accounts.account.Capability.CanViewScope = true
+	accounts.account.Platform = domain.PlatformVulbox
+	if err := v.ValidateGrant(context.Background(), grant); !errors.Is(err, ErrAccountNotEligible) {
+		t.Fatalf("cross-platform account err = %v, want ErrAccountNotEligible", err)
+	}
+}
+
 func TestProgramValidatorAcceptsValidGrant(t *testing.T) {
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	store, rev, grant, _ := validatorFixture(t, now)

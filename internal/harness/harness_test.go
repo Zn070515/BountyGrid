@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -166,6 +168,162 @@ func TestHarnessBudgetStop(t *testing.T) {
 	}
 }
 
+func TestMemoryReceiptUpdateRequiresGeneration(t *testing.T) {
+	store := NewMemoryReceiptStore()
+	rec := domain.ExecutionReceipt{
+		ID: "rcpt/gen", IdempotencyKey: "gen", DecisionID: "d1",
+		ToolName: "writer", Action: domain.ActionViewRules, ProgramID: "p1",
+		Status: domain.ReceiptStarted, StartedAt: testNow, UpdatedAt: testNow,
+	}
+	if err := store.CreateReceipt(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	first := rec
+	first.Status = domain.ReceiptFailed
+	if err := store.UpdateReceipt(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+	stale := rec
+	stale.Status = domain.ReceiptAmbiguous
+	if err := store.UpdateReceipt(context.Background(), stale); !errors.Is(err, domain.ErrReceiptConflict) {
+		t.Fatalf("stale update = %v, want ErrReceiptConflict", err)
+	}
+}
+
+type atomicTool struct {
+	spec  ToolSpec
+	calls atomic.Int32
+}
+
+func (t *atomicTool) Spec() ToolSpec     { return t.spec }
+func (t *atomicTool) Cost() domain.Money { return domain.Money{} }
+func (t *atomicTool) Execute(context.Context, ToolContext) (ToolResult, error) {
+	t.calls.Add(1)
+	return ToolResult{Output: "ok"}, nil
+}
+
+type staticGate struct{ decision domain.ActionDecision }
+
+func (g *staticGate) Evaluate(ctx context.Context, in gateway.EvaluateInput) (domain.ActionDecision, error) {
+	d := g.decision
+	d.Action = in.Request.Action
+	d.RequestID = in.Request.ID
+	d.ProgramID = in.Request.ProgramID
+	return d, nil
+}
+func (g *staticGate) AuthorizeWith(context.Context, domain.DecisionID, gateway.AuthorizeInput) error {
+	return nil
+}
+
+func TestHarnessConcurrentFailedReceiptClaimsExecuteOnce(t *testing.T) {
+	tool := &atomicTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
+	gate := &staticGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
+	budget := &Budget{MaxCost: domain.Money{Amount: 100, Currency: "CNY"}}
+	reg := NewRegistry()
+	if err := reg.Register(tool); err != nil {
+		t.Fatal(err)
+	}
+	h := New(reg, gate, nil, &Sandbox{}, budget)
+	dir, err := os.MkdirTemp("", "bounty-harness-race-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := h.SetWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	h.SetClock(func() time.Time { return testNow })
+
+	req := testRequest(domain.ActionViewRules)
+	req.IdempotencyKey = "idem-race-claim"
+	eval := gateway.EvaluateInput{Request: req, Now: testNow}
+	rec := newReceipt(req.IdempotencyKey, gate.decision, eval, "writer", testNow)
+	rec.Status = domain.ReceiptFailed
+	store := NewMemoryReceiptStore()
+	if err := store.CreateReceipt(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	h.SetReceiptStore(store)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _ = h.Execute(context.Background(), "writer", eval)
+		}()
+	}
+	wg.Wait()
+	if got := tool.calls.Load(); got != 1 {
+		t.Fatalf("tool executed %d times, want 1", got)
+	}
+	got, err := store.GetReceipt(context.Background(), req.IdempotencyKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.ReceiptCompleted {
+		t.Fatalf("receipt status = %s, want COMPLETED", got.Status)
+	}
+}
+
+func TestHarnessWritesFilesErrorIsAmbiguousAndCharged(t *testing.T) {
+	tool := &fakeTool{
+		spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}},
+		cost: domain.Money{Amount: 5, Currency: "CNY"},
+		err:  errors.New("disk full after a partial write"),
+	}
+	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
+	budget := &Budget{MaxCost: domain.Money{Amount: 100, Currency: "CNY"}}
+	h := testHarness(tool, gate, &fakeAuditor{}, budget)
+	req := testRequest(domain.ActionViewRules)
+	req.IdempotencyKey = "idem-write-fail"
+	if _, _, err := h.Execute(context.Background(), "writer", gateway.EvaluateInput{Request: req, Now: testNow}); err == nil {
+		t.Fatal("write error should surface")
+	}
+	rec, err := h.receipts.GetReceipt(context.Background(), req.IdempotencyKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != domain.ReceiptAmbiguous {
+		t.Fatalf("receipt status = %s, want AMBIGUOUS", rec.Status)
+	}
+	if budget.Spent.Amount != 5 || budget.Requests != 1 {
+		t.Fatalf("budget = %+v, want the ambiguous attempt charged", budget)
+	}
+	if _, _, err := h.Execute(context.Background(), "writer", gateway.EvaluateInput{Request: req, Now: testNow}); err == nil {
+		t.Fatal("an ambiguous receipt must refuse an automatic retry")
+	}
+	if tool.calls != 1 {
+		t.Fatalf("tool calls = %d, want 1", tool.calls)
+	}
+}
+
+func TestHarnessWritesFilesErrNotSentIsFailedAndReleasesBudget(t *testing.T) {
+	tool := &fakeTool{
+		spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}},
+		cost: domain.Money{Amount: 5, Currency: "CNY"},
+		err:  fmt.Errorf("%w: file was never opened", domain.ErrNotSent),
+	}
+	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
+	budget := &Budget{MaxCost: domain.Money{Amount: 100, Currency: "CNY"}}
+	h := testHarness(tool, gate, &fakeAuditor{}, budget)
+	req := testRequest(domain.ActionViewRules)
+	req.IdempotencyKey = "idem-write-not-sent"
+	if _, _, err := h.Execute(context.Background(), "writer", gateway.EvaluateInput{Request: req, Now: testNow}); err == nil {
+		t.Fatal("write error should surface")
+	}
+	rec, err := h.receipts.GetReceipt(context.Background(), req.IdempotencyKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != domain.ReceiptFailed {
+		t.Fatalf("receipt status = %s, want FAILED", rec.Status)
+	}
+	if budget.Spent.Amount != 0 || budget.Requests != 0 {
+		t.Fatalf("budget = %+v, want the proven-unsent attempt released", budget)
+	}
+}
+
 func TestHarnessDestructiveDisabledByDefault(t *testing.T) {
 	tool := &fakeTool{spec: ToolSpec{Name: "danger", RequiredAction: domain.ActionViewRules, Destructive: true}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
@@ -179,7 +337,7 @@ func TestHarnessDestructiveDisabledByDefault(t *testing.T) {
 }
 
 func TestHarnessRequiresIdempotencyKeyForSideEffects(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	h := testHarness(tool, gate, &fakeAuditor{}, nil)
 	_, _, err := h.Execute(context.Background(), "writer", gateway.EvaluateInput{Request: testRequest(domain.ActionViewRules), Now: testNow})
@@ -192,7 +350,7 @@ func TestHarnessRequiresIdempotencyKeyForSideEffects(t *testing.T) {
 }
 
 func TestHarnessReplaysCompletedExecution(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	h := testHarness(tool, gate, &fakeAuditor{}, nil)
 	req := testRequest(domain.ActionViewRules)
@@ -213,7 +371,7 @@ func TestHarnessReplaysCompletedExecution(t *testing.T) {
 }
 
 func TestHarnessCompletesAuditWithoutReexecuting(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	aud := &fakeAuditor{err: errors.New("audit down")}
 	h := testHarness(tool, gate, aud, nil)
@@ -240,7 +398,7 @@ func TestHarnessCompletesAuditWithoutReexecuting(t *testing.T) {
 }
 
 func TestHarnessUnsettledReceiptBlocksRepeat(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	h := testHarness(tool, gate, &fakeAuditor{}, nil)
 	store := NewMemoryReceiptStore()
@@ -263,7 +421,7 @@ func TestHarnessUnsettledReceiptBlocksRepeat(t *testing.T) {
 }
 
 func TestHarnessRejectsKeyReusedForAnotherProgram(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	h := testHarness(tool, gate, &fakeAuditor{}, nil)
 	req := testRequest(domain.ActionViewRules)
@@ -287,7 +445,7 @@ func TestHarnessRejectsKeyReusedForAnotherProgram(t *testing.T) {
 func TestHarnessReplayPreservesEvidence(t *testing.T) {
 	ev := domain.EvidenceID("ev-replay")
 	tool := &fakeTool{
-		spec:     ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true},
+		spec:     ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}},
 		evidence: []domain.EvidenceID{ev},
 	}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
@@ -334,7 +492,7 @@ func raceStore(inner domain.ExecutionReceipt) *raceReceiptStore {
 }
 
 func TestHarnessReceiptRaceStartedRefusesExecution(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	h := testHarness(tool, gate, &fakeAuditor{}, nil)
 	h.SetReceiptStore(raceStore(domain.ExecutionReceipt{
@@ -354,7 +512,7 @@ func TestHarnessReceiptRaceStartedRefusesExecution(t *testing.T) {
 }
 
 func TestHarnessReceiptRaceCompletedReplays(t *testing.T) {
-	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true}}
+	tool := &fakeTool{spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true, WritePaths: []string{"/"}}}
 	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
 	h := testHarness(tool, gate, &fakeAuditor{}, nil)
 	h.SetReceiptStore(raceStore(domain.ExecutionReceipt{
@@ -402,6 +560,33 @@ func TestEgressGuardsEveryRequest(t *testing.T) {
 	}
 }
 
+func TestEgressRejectsMismatchedHostHeader(t *testing.T) {
+	e := NewEgress(&Sandbox{AllowedHosts: []string{"api.example.com"}})
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.com/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "evil.test"
+	if _, err := e.Do(context.Background(), req); err == nil {
+		t.Fatal("a custom Host header must not override the URL host")
+	}
+
+	u, err := url.Parse("https://api.example.com/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"api.example.com", "API.EXAMPLE.COM", "api.example.com:443"} {
+		if !hostHeaderMatchesURL(host, u) {
+			t.Fatalf("equivalent Host %q was rejected", host)
+		}
+	}
+	for _, host := range []string{"evil.test", "api.example.com:8443", "api.example.com.evil.test"} {
+		if hostHeaderMatchesURL(host, u) {
+			t.Fatalf("mismatched Host %q was accepted", host)
+		}
+	}
+}
+
 func TestWorkspaceConfinesTraversal(t *testing.T) {
 	dir := t.TempDir()
 	ws, err := OpenWorkspace(dir)
@@ -421,6 +606,195 @@ func TestWorkspaceConfinesTraversal(t *testing.T) {
 	}
 	if err := ws.WriteFile("../escape.txt", []byte("x"), 0o600); err == nil {
 		t.Fatal("workspace must reject writes outside the root")
+	}
+}
+
+type fileTool struct {
+	spec  ToolSpec
+	run   func(ToolContext) (ToolResult, error)
+	calls int
+}
+
+func (t *fileTool) Spec() ToolSpec     { return t.spec }
+func (t *fileTool) Cost() domain.Money { return domain.Money{} }
+func (t *fileTool) Execute(_ context.Context, tc ToolContext) (ToolResult, error) {
+	t.calls++
+	return t.run(tc)
+}
+
+func testFileHarness(t *testing.T, tool Tool) (*Harness, string) {
+	t.Helper()
+	gate := &fakeGate{decision: domain.ActionDecision{ID: "d1", Decision: domain.DecisionAllow}}
+	reg := NewRegistry()
+	if err := reg.Register(tool); err != nil {
+		t.Fatal(err)
+	}
+	h := New(reg, gate, &fakeAuditor{}, &Sandbox{},
+		&Budget{MaxCost: domain.Money{Amount: 100, Currency: "CNY"}})
+	dir, err := os.MkdirTemp("", "bounty-harness-files-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = h.workspace.Close()
+		_ = os.RemoveAll(dir)
+	})
+	h.SetClock(func() time.Time { return testNow })
+	return h, dir
+}
+
+func TestReadOnlyFileToolCannotWrite(t *testing.T) {
+	tool := &fileTool{
+		spec: ToolSpec{Name: "reader", RequiredAction: domain.ActionViewRules, ReadsFiles: true},
+		run: func(tc ToolContext) (ToolResult, error) {
+			if tc.Writes != nil {
+				return ToolResult{}, errors.New("read-only tool received a writer")
+			}
+			if _, ok := tc.Workspace.(*Workspace); ok {
+				return ToolResult{}, errors.New("read-only tool received the concrete workspace")
+			}
+			if _, ok := tc.Workspace.(interface {
+				WriteFile(string, []byte, fs.FileMode) error
+			}); ok {
+				return ToolResult{}, errors.New("read-only workspace exposes WriteFile")
+			}
+			return ToolResult{Output: "ok"}, nil
+		},
+	}
+	h, dir := testFileHarness(t, tool)
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, res, err := h.Execute(context.Background(), "reader",
+		gateway.EvaluateInput{Request: testRequest(domain.ActionViewRules), Now: testNow}); err != nil || res.Output != "ok" {
+		t.Fatalf("execute = %+v %v", res, err)
+	}
+}
+
+func TestWriteToolRequiresWritePath(t *testing.T) {
+	tool := &fileTool{
+		spec: ToolSpec{Name: "writer", RequiredAction: domain.ActionViewRules, WritesFiles: true},
+		run:  func(ToolContext) (ToolResult, error) { return ToolResult{Output: "ok"}, nil },
+	}
+	h, _ := testFileHarness(t, tool)
+	if _, _, err := h.Execute(context.Background(), "writer",
+		gateway.EvaluateInput{Request: testRequest(domain.ActionViewRules), Now: testNow}); err == nil {
+		t.Fatal("a write tool without write paths must be rejected")
+	}
+	if tool.calls != 0 {
+		t.Fatal("write tool ran without an allowlist")
+	}
+}
+
+func TestWriteToolEnforcesPathAllowlist(t *testing.T) {
+	tool := &fileTool{
+		spec: ToolSpec{
+			Name: "writer", RequiredAction: domain.ActionViewRules,
+			WritesFiles: true, WritePaths: []string{"reports"},
+		},
+		run: func(tc ToolContext) (ToolResult, error) {
+			if tc.Writes == nil {
+				return ToolResult{}, errors.New("write tool received no writer")
+			}
+			if err := tc.Writes.MkdirAll("reports", 0o755); err != nil {
+				return ToolResult{}, err
+			}
+			if err := tc.Writes.WriteFile("reports/a.txt", []byte("ok"), 0o600); err != nil {
+				return ToolResult{}, err
+			}
+			for _, name := range []string{"other/b.txt", "reports/../other.txt", "../escape.txt"} {
+				if err := tc.Writes.WriteFile(name, []byte("x"), 0o600); !errors.Is(err, ErrWriteDenied) {
+					return ToolResult{}, fmt.Errorf("write %q err = %v, want ErrWriteDenied", name, err)
+				}
+			}
+			got, err := tc.Workspace.ReadFile("reports/a.txt")
+			if err != nil || string(got) != "ok" {
+				return ToolResult{}, fmt.Errorf("read back = %q %v", got, err)
+			}
+			return ToolResult{Output: "ok"}, nil
+		},
+	}
+	h, _ := testFileHarness(t, tool)
+	req := testRequest(domain.ActionViewRules)
+	req.IdempotencyKey = "write-allowlist"
+	if _, _, err := h.Execute(context.Background(), "writer",
+		gateway.EvaluateInput{Request: req, Now: testNow}); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+}
+
+func TestWriteToolEnforcesMaxBytes(t *testing.T) {
+	tool := &fileTool{
+		spec: ToolSpec{
+			Name: "writer", RequiredAction: domain.ActionViewRules,
+			WritesFiles: true, WritePaths: []string{"/"}, MaxWriteBytes: 4,
+		},
+		run: func(tc ToolContext) (ToolResult, error) {
+			if err := tc.Writes.WriteFile("a.txt", []byte("12345"), 0o600); !errors.Is(err, ErrWriteTooLarge) {
+				return ToolResult{}, fmt.Errorf("WriteFile err = %v, want ErrWriteTooLarge", err)
+			}
+			f, err := tc.Writes.Create("b.txt")
+			if err != nil {
+				return ToolResult{}, err
+			}
+			if _, err := f.Write([]byte("12345")); !errors.Is(err, ErrWriteTooLarge) {
+				_ = f.Close()
+				return ToolResult{}, fmt.Errorf("stream write err = %v, want ErrWriteTooLarge", err)
+			}
+			if err := f.Close(); err != nil {
+				return ToolResult{}, err
+			}
+			return ToolResult{Output: "ok"}, nil
+		},
+	}
+	h, _ := testFileHarness(t, tool)
+	req := testRequest(domain.ActionViewRules)
+	req.IdempotencyKey = "write-max-bytes"
+	if _, _, err := h.Execute(context.Background(), "writer",
+		gateway.EvaluateInput{Request: req, Now: testNow}); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+}
+
+type durableReceipts struct{ *MemoryReceiptStore }
+
+func (durableReceipts) Durable() bool { return true }
+
+type durableRevocations struct{ *capability.MemoryRevocationRegistry }
+
+func (durableRevocations) Durable() bool { return true }
+
+type durableQuota struct{}
+
+func (durableQuota) Durable() bool { return true }
+func (durableQuota) Consume(context.Context, string, string, int64) (bool, error) {
+	return true, nil
+}
+
+type allowAllValidator struct{}
+
+func (allowAllValidator) ValidateGrant(context.Context, ExecutionGrant) error { return nil }
+
+func TestRequireProductionExecutionFailsClosed(t *testing.T) {
+	h := New(NewRegistry(), &fakeGate{}, nil, &Sandbox{}, &Budget{})
+	if err := h.RequireProductionExecution(); err == nil {
+		t.Fatal("memory-only harness must not pass the production profile")
+	}
+	profile := h.ExecutionProfile()
+	if !profile.RPSProcessLocal || !profile.ConcurrencyProcessLocal {
+		t.Fatalf("profile = %+v, want RPS/concurrency reported as process-local", profile)
+	}
+
+	h.SetReceiptStore(durableReceipts{NewMemoryReceiptStore()})
+	h.SetRevocationRegistry(durableRevocations{capability.NewMemoryRevocationRegistry()})
+	h.SetBroker(capability.NewMemoryBroker(capability.WithDailyQuota(durableQuota{})))
+	h.SetGrantValidator(allowAllValidator{})
+	h.auditor = &fakeAuditor{}
+	if err := h.RequireProductionExecution(); err != nil {
+		t.Fatalf("fully wired harness rejected: %v (profile %+v)", err, h.ExecutionProfile())
 	}
 }
 
@@ -791,6 +1165,39 @@ func TestExecutionGrantAssetTargetHostPatterns(t *testing.T) {
 			err := g.AllowsTarget(&url.URL{Scheme: "https", Host: tc.host, Path: "/"})
 			if got := err == nil; got != tc.want {
 				t.Fatalf("allowsTarget(%q, %q) = %v, want %v", tc.pattern, tc.host, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExecutionGrantPortSemantics(t *testing.T) {
+	cases := []struct {
+		name   string
+		asset  string
+		rawURL string
+		want   bool
+	}{
+		{"host default https", "api.example.com", "https://api.example.com/x", true},
+		{"host explicit default port", "api.example.com", "https://api.example.com:443/x", true},
+		{"host custom port denied", "api.example.com", "https://api.example.com:8443/x", false},
+		{"host port asset allows", "api.example.com:8443", "https://api.example.com:8443/x", true},
+		{"host port asset denies default", "api.example.com:8443", "https://api.example.com/x", false},
+		{"url asset pins port", "https://api.example.com:8443/api", "https://api.example.com:8443/api/x", true},
+		{"url asset rejects other port", "https://api.example.com:8443/api", "https://api.example.com/api/x", false},
+		{"url asset without port rejects custom", "https://api.example.com/api", "https://api.example.com:8443/api/x", false},
+		{"host http default", "api.example.com", "http://api.example.com/x", true},
+		{"host default web port allowed", "api.example.com", "https://api.example.com:80/x", true},
+		{"host other web port allowed", "api.example.com", "http://api.example.com:443/x", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.rawURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := ExecutionGrant{AssetTarget: tc.asset}
+			if got := g.AllowsTarget(u) == nil; got != tc.want {
+				t.Fatalf("allowsTarget(%q) = %v, want %v", tc.rawURL, got, tc.want)
 			}
 		})
 	}

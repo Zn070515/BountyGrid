@@ -31,6 +31,14 @@ func (s *capturingSessionStore) Load(context.Context, string) (*ResearchSession,
 
 func (s *capturingSessionStore) List(context.Context) ([]string, error) { return nil, nil }
 
+type noopLease struct{}
+
+func (noopLease) Release() {}
+
+func (s *capturingSessionStore) Claim(context.Context, string) (SessionLease, error) {
+	return noopLease{}, nil
+}
+
 func (s *capturingSessionStore) last() *ResearchSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()

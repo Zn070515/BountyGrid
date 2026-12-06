@@ -377,3 +377,65 @@ func TestSessionSnapshotIsDeepCopy(t *testing.T) {
 		t.Fatalf("live facts mutated: %+v", s.KnownFacts)
 	}
 }
+
+func TestLoopStopsWhenGoalReached(t *testing.T) {
+	proposer := &fakeProposer{fn: func(ProposeInput) ([]ActionProposal, error) {
+		return []ActionProposal{testProposal(domain.ActionViewRules, 0.9)}, nil
+	}}
+	executor := &fakeExecutor{}
+	goalCalls := 0
+	loop, err := NewLoop(LoopConfig{
+		Proposer: proposer, Executor: executor,
+		Authorization: loopAuthorization(), MaxSteps: 5, AllowEphemeral: true, Now: fixedNow,
+		GoalReached: func(*ResearchSession, ExecutedStep) bool { goalCalls++; return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := loopSession(t)
+	result, err := loop.Run(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stop != StopCompleted || s.State != StateCompleted {
+		t.Fatalf("stop=%s state=%s, want COMPLETED/COMPLETED", result.Stop, s.State)
+	}
+	if executor.calls != 1 || proposer.calls != 1 || goalCalls != 1 {
+		t.Fatalf("executor=%d proposer=%d goal=%d, want one each", executor.calls, proposer.calls, goalCalls)
+	}
+}
+
+func TestLoopGoalNotReachedRunsToMaxSteps(t *testing.T) {
+	proposer := &fakeProposer{fn: func(ProposeInput) ([]ActionProposal, error) {
+		return []ActionProposal{testProposal(domain.ActionViewRules, 0.9)}, nil
+	}}
+	executor := &fakeExecutor{}
+	loop, err := NewLoop(LoopConfig{
+		Proposer: proposer, Executor: executor,
+		Authorization: loopAuthorization(), MaxSteps: 3, AllowEphemeral: true, Now: fixedNow,
+		GoalReached: func(*ResearchSession, ExecutedStep) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := loop.Run(t.Context(), loopSession(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stop != StopMaxSteps || executor.calls != 3 {
+		t.Fatalf("stop=%s executor=%d, want MAX_STEPS/3", result.Stop, executor.calls)
+	}
+}
+
+func TestVerifiedFactGoal(t *testing.T) {
+	goal := VerifiedFactGoal()
+	s := loopSession(t)
+	s.KnownFacts = []FactRecord{{ID: "fact-1", Claim: Claim{Level: LevelObservation, Statement: "seen"}}}
+	if goal(s, ExecutedStep{}) {
+		t.Fatal("observation-only session reported goal reached")
+	}
+	s.KnownFacts = append(s.KnownFacts, FactRecord{ID: "fact-2", Claim: Claim{Level: LevelVerifiedFact, Statement: "verified"}})
+	if !goal(s, ExecutedStep{}) {
+		t.Fatal("verified fact did not satisfy the goal")
+	}
+}

@@ -388,7 +388,8 @@ def run_multiturn(args, executor=None):
     allowed = set(x.strip() for x in args.allowed_files.split(",") if x.strip()) or None
     messages = [{"role": "system", "content": SYSTEM}]
     usage = {"input_tokens": 0, "output_tokens": 0, "model": args.model, "steps": 0,
-             "tool_calls": 0, "denied_writes": 0, "step_usage": [], "turns": [],
+             "tool_calls": 0, "denied_writes": 0, "forced_tool_retries": 0,
+             "step_usage": [], "turns": [],
              "thinking": "off" if args.no_thinking else "on",
              "allowed_files": sorted(allowed) if allowed else None,
              "sandbox_container": args.sandbox_container or None}
@@ -403,6 +404,7 @@ def run_multiturn(args, executor=None):
         turn_input = turn_output = turn_steps = turn_tools = 0
         turn_status = None
         turn_done = False
+        turn_forced_retry = False
         while steps_used < args.max_steps:
             try:
                 resp = chat(args.base_url, args.model, messages,
@@ -433,6 +435,16 @@ def run_multiturn(args, executor=None):
             })
             messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
             if not calls:
+                # A coding turn that never called a tool is almost always a
+                # missed tool call, not a finished task. Force exactly one
+                # retry before accepting a tool-free final answer.
+                if turn_tools == 0 and not turn_forced_retry and steps_used < args.max_steps:
+                    turn_forced_retry = True
+                    usage["forced_tool_retries"] += 1
+                    messages.append({"role": "user", "content":
+                        "No tool call was made. You must use the provided tools to inspect "
+                        "or modify the repository before answering. Call a tool now."})
+                    continue
                 final = msg.get("content") or ""
                 turn_status = classify_completion(finish_reason, final)
                 turn_done = turn_status == "STOPPED_NORMALLY"
@@ -526,7 +538,8 @@ def main():
     allowed = set(x.strip() for x in args.allowed_files.split(",") if x.strip()) or None
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
     usage = {"input_tokens": 0, "output_tokens": 0, "model": args.model, "steps": 0,
-             "tool_calls": 0, "denied_writes": 0, "step_usage": [],
+             "tool_calls": 0, "denied_writes": 0, "forced_tool_retries": 0,
+             "step_usage": [],
              "thinking": "off" if args.no_thinking else "on",
              "allowed_files": sorted(allowed) if allowed else None,
              "sandbox_container": args.sandbox_container or None}
@@ -534,6 +547,7 @@ def main():
     final = ""
     completion_status = None
     finish_reason = ""
+    forced_retry_done = False
     for step in range(args.max_steps):
         try:
             resp = chat(args.base_url, args.model, messages,
@@ -559,6 +573,13 @@ def main():
         })
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         if not calls:
+            if usage["tool_calls"] == 0 and not forced_retry_done and step + 1 < args.max_steps:
+                forced_retry_done = True
+                usage["forced_tool_retries"] += 1
+                messages.append({"role": "user", "content":
+                    "No tool call was made. You must use the provided tools to inspect "
+                    "or modify the repository before answering. Call a tool now."})
+                continue
             final = msg.get("content") or ""
             completion_status = classify_completion(finish_reason, final)
             break

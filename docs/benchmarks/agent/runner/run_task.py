@@ -187,6 +187,28 @@ def apply_shallow(work, spec):
     refresh_copied_files(src, work)
 
 
+def resolve_agent_paths(cmd):
+    """Resolve relative .py agent paths against the benchmark directory.
+
+    run_arm executes the agent command with cwd=work (the copied fixture), so a
+    relative path such as ``runner/agent_openai_tools.py`` silently fails there.
+    The benchmark contract passes the worktree via ``{workdir}``; the adapter
+    itself is part of the runner tree, not the fixture.
+    """
+    out = []
+    for part in cmd.split():
+        token = part.strip("\"'")
+        if token.endswith(".py") and not os.path.isabs(token):
+            rel = token.replace("\\", "/")
+            candidate = ROOT / rel
+            if not candidate.is_file():
+                candidate = HERE / rel
+            if candidate.is_file():
+                part = part.replace(token, str(candidate))
+        out.append(part)
+    return " ".join(out)
+
+
 def run_arm(spec, arm, agent_cmd, work, sandbox_container=None):
     info = {"agent_exit": None, "agent_stdout": "", "agent_stderr": "", "agent_timed_out": False}
     started = time.time()
@@ -202,7 +224,8 @@ def run_arm(spec, arm, agent_cmd, work, sandbox_container=None):
     elif arm == "external":
         if not agent_cmd:
             raise SystemExit("--agent-cmd is required for arm=external")
-        cmd = agent_cmd.format(workdir=str(work), prompt=prompt.replace('"', "'"))
+        cmd = resolve_agent_paths(
+            agent_cmd.format(workdir=str(work), prompt=prompt.replace('"', "'")))
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["BENCH_PROMPT"] = prompt
@@ -252,6 +275,15 @@ def baseline_valid(spec, results):
         "can't open file",
         "command not found",
         "is not recognized as an internal or external command",
+        # A missing dependency is an environment failure, not the fixture's
+        # expected bug. Without these markers an ImportError counts as a valid
+        # "baseline fails" and the run silently scores against a broken control.
+        "ModuleNotFoundError",
+        "No module named",
+        "Cannot find module",
+        "MODULE_NOT_FOUND",
+        "ERR_MODULE_NOT_FOUND",
+        "Cannot find package",
     )
     if any(marker in text for marker in infra):
         return False

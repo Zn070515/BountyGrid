@@ -187,7 +187,7 @@
 - 沙箱/网络白名单/预算。
 - 退出条件：工具无法绕过 Policy；越权请求被 DENY。
 
-**当前实现（2026-11-01）**：`internal/harness` 的 Registry 校验工具名/动作/重复；Harness 强制 Evaluate→ALLOW→Budget→Authorize→Execute，DENY/REQUIRE_HUMAN 不调用工具；网络工具只拿到 `harness.Egress`（每次请求/重定向走 `Sandbox.CheckURL`），空 allowlist 直接拒绝；Destructive 默认禁用。`NetworkEgress`/`WritesFiles`/`Destructive` 工具必须有 `IdempotencyKey`，执行前预占 `execution_receipts`，重试回放而不再执行；工具已执行但审计失败时，回执保持 `EXECUTED`，重试只补审计。内置 `view_rules/read_scope/report_draft` 只读工具；`tool.executed` 审计。实测 ALLOW 执行、缺失账号 DENY 且工具未执行；`action_decisions=5`、`tool.executed=1`。仍差：真实执行工具（本仓库禁止真实测试）、ResearchTask 自动领取。
+**当前实现（2026-11-01）**：`internal/harness` 的 Registry 校验工具名/动作/重复；Harness 强制 Evaluate→ALLOW→Budget→Authorize→Execute，DENY/REQUIRE_HUMAN 不调用工具；网络工具只拿到 `harness.Egress`（每次请求/重定向走 `Sandbox.CheckURL`），空 allowlist 直接拒绝；Destructive 默认禁用。文件工具按能力拆分：只读工具只拿到 `FileReader`，写工具额外拿到受 `WritePaths` allowlist 与 `MaxWriteBytes` 约束的 `FileWriter`；`NetworkEgress`/`WritesFiles`/`Destructive` 工具必须有 `IdempotencyKey`，执行前预占 `execution_receipts`，重试回放而不再执行；工具已执行但审计失败时，回执保持 `EXECUTED`，重试只补审计。内置 `view_rules/read_scope/report_draft` 只读工具；`tool.executed` 审计。实测 ALLOW 执行、缺失账号 DENY 且工具未执行；`action_decisions=5`、`tool.executed=1`。仍差：真实执行工具（本仓库禁止真实测试）、ResearchTask 自动领取。
 
 ### 5.2 Model Router
 
@@ -228,7 +228,7 @@
 - 联想/嘉立创真实表单字段；草稿箱；提交后状态。
 - 退出条件：只读演练（不真正提交）通过；人工确认后可提交一次测试。
 
-**当前实现（2026-11-01）**：`submit.Service` 在 Gateway `ALLOW` + `AuthorizeWith` 消费审批后才调用 `Submitter`。本仓库只有 `DryRunSubmitter`（本地 receipt，状态 `DRY_RUN`，无网络/平台动作）；dry-run 不改变 ReportDraft 状态，也不占用真实提交的唯一名额，因此后续仍可用新审批真实提交。`submissions` 持久化，`approval_id` 唯一索引防止同一审批重复提交，`report_id` 部分唯一索引（排除 `DRY_RUN`）防止同一报告真实提交两次；`submission_intents` 使用 `PENDING/SENT/CONFIRMED/AMBIGUOUS/FAILED_BEFORE_SEND` 状态机：只有 `PENDING`（未发送就崩溃）可被 1 小时 TTL 回收；`SENT/AMBIGUOUS` 永不自动重投，必须人工对账。真实平台 SubmitAdapter 未实现；真实 adapter 必须用 `submit.ErrNotSent` 证明“未发送”，否则错误按 `AMBIGUOUS` 处理。
+**当前实现（2026-11-01）**：`submit.Service` 在 Gateway `ALLOW` + `AuthorizeWith` 消费审批后才调用 `Submitter`。本仓库只有 `DryRunSubmitter`（本地 receipt，状态 `DRY_RUN`，无网络/平台动作）；dry-run 不改变 ReportDraft 状态，也不占用真实提交的唯一名额，因此后续仍可用新审批真实提交。`submissions` 持久化，`approval_id` 唯一索引防止同一审批重复提交，`report_id` 部分唯一索引（排除 `DRY_RUN`）防止同一报告真实提交两次；`submission_intents` 使用 `PENDING/SENT/CONFIRMED/AMBIGUOUS/FAILED_BEFORE_SEND` 状态机：每次预占生成随机 `owner_token`，`MarkSent/MarkAmbiguous/Release` 都带 token 做 CAS，过期 worker 不能改写或删除新 owner 的 intent；只有 `PENDING`（未发送就崩溃）可被 1 小时 TTL 回收；`SENT/AMBIGUOUS` 永不自动重投，必须人工对账。真实平台 SubmitAdapter 未实现；真实 adapter 必须用 `submit.ErrNotSent` 证明“未发送”，否则错误按 `AMBIGUOUS` 处理。
 
 ### 7.3 Xianzhi/Butian Submit
 

@@ -39,15 +39,16 @@ const ReservationTTL = time.Hour
 // ReserveSubmissionIntent claims the single in-flight submission slot for a
 // report. It is called before the platform action; a second concurrent submit
 // sees the intent and refuses instead of reaching the Submitter twice.
-func (r *Repo) ReserveSubmissionIntent(ctx context.Context, reportID, approvalID string, now time.Time) (bool, error) {
+func (r *Repo) ReserveSubmissionIntent(ctx context.Context, reportID, approvalID, ownerToken string, now time.Time) (bool, error) {
 	tag, err := r.Pool.Exec(ctx, `
-		INSERT INTO submission_intents (report_id, approval_id, started_at, status)
-		VALUES ($1,$2,$3,'PENDING')
+		INSERT INTO submission_intents (report_id, approval_id, owner_token, started_at, status)
+		VALUES ($1,$2,$3,$4,'PENDING')
 		ON CONFLICT (report_id) DO UPDATE
-		SET approval_id=EXCLUDED.approval_id, started_at=EXCLUDED.started_at, status='PENDING'
+		SET approval_id=EXCLUDED.approval_id, owner_token=EXCLUDED.owner_token,
+		    started_at=EXCLUDED.started_at, status='PENDING'
 		WHERE submission_intents.status = 'PENDING'
-		  AND submission_intents.started_at < now() - ($4 * interval '1 second')`,
-		reportID, approvalID, now, int64(ReservationTTL.Seconds()))
+		  AND submission_intents.started_at < now() - ($5 * interval '1 second')`,
+		reportID, approvalID, ownerToken, now, int64(ReservationTTL.Seconds()))
 	if err != nil {
 		return false, fmt.Errorf("postgres: reserve submission intent: %w", err)
 	}
@@ -56,30 +57,33 @@ func (r *Repo) ReserveSubmissionIntent(ctx context.Context, reportID, approvalID
 
 // MarkSubmissionIntentSent records that a real adapter is about to call the
 // platform. From this point the intent is not TTL-reclaimable.
-func (r *Repo) MarkSubmissionIntentSent(ctx context.Context, reportID string) error {
-	return r.setSubmissionIntentStatus(ctx, reportID, "SENT")
+func (r *Repo) MarkSubmissionIntentSent(ctx context.Context, reportID, ownerToken string) error {
+	return r.setSubmissionIntentStatus(ctx, reportID, ownerToken, "SENT")
 }
 
 // MarkSubmissionIntentAmbiguous records that the adapter failed after it may
 // have sent the report. Manual reconciliation is required.
-func (r *Repo) MarkSubmissionIntentAmbiguous(ctx context.Context, reportID string) error {
-	return r.setSubmissionIntentStatus(ctx, reportID, "AMBIGUOUS")
+func (r *Repo) MarkSubmissionIntentAmbiguous(ctx context.Context, reportID, ownerToken string) error {
+	return r.setSubmissionIntentStatus(ctx, reportID, ownerToken, "AMBIGUOUS")
 }
 
-func (r *Repo) setSubmissionIntentStatus(ctx context.Context, reportID, status string) error {
+func (r *Repo) setSubmissionIntentStatus(ctx context.Context, reportID, ownerToken, status string) error {
 	tag, err := r.Pool.Exec(ctx,
-		`UPDATE submission_intents SET status=$2 WHERE report_id=$1`, reportID, status)
+		`UPDATE submission_intents SET status=$3 WHERE report_id=$1 AND owner_token=$2`,
+		reportID, ownerToken, status)
 	if err != nil {
 		return fmt.Errorf("postgres: set submission intent %s: %w", status, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("postgres: submission intent %s not found", reportID)
+		return fmt.Errorf("postgres: submission intent %s is not owned by this worker", reportID)
 	}
 	return nil
 }
 
-func (r *Repo) ReleaseSubmissionIntent(ctx context.Context, reportID string) error {
-	if _, err := r.Pool.Exec(ctx, `DELETE FROM submission_intents WHERE report_id=$1`, reportID); err != nil {
+func (r *Repo) ReleaseSubmissionIntent(ctx context.Context, reportID, ownerToken string) error {
+	if _, err := r.Pool.Exec(ctx,
+		`DELETE FROM submission_intents WHERE report_id=$1 AND owner_token=$2`,
+		reportID, ownerToken); err != nil {
 		return fmt.Errorf("postgres: release submission intent: %w", err)
 	}
 	return nil

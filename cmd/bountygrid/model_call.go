@@ -22,16 +22,18 @@ import (
 const maxPromptFileBytes = 1 << 20
 
 type modelCallOutput struct {
-	CallID     string       `json:"call_id"`
-	Provider   string       `json:"provider"`
-	Model      string       `json:"model"`
-	Content    string       `json:"content"`
-	Usage      model.Usage  `json:"usage"`
-	Cost       domain.Money `json:"cost"`
-	LatencyMS  int64        `json:"latency_ms"`
-	StopReason string       `json:"stop_reason,omitempty"`
-	Truncated  bool         `json:"truncated,omitempty"`
-	Usable     bool         `json:"usable"`
+	CallID          string       `json:"call_id"`
+	Provider        string       `json:"provider"`
+	Model           string       `json:"model"`
+	Content         string       `json:"content"`
+	Usage           model.Usage  `json:"usage"`
+	Cost            domain.Money `json:"cost"`
+	LatencyMS       int64        `json:"latency_ms"`
+	StopReason      string       `json:"stop_reason,omitempty"`
+	Truncated       bool         `json:"truncated,omitempty"`
+	Usable          bool         `json:"usable"`
+	Outcome         string       `json:"outcome"`
+	ReasoningTokens int          `json:"reasoning_tokens,omitempty"`
 }
 
 func runModelCall(ctx context.Context, opts modelOptions) error {
@@ -123,6 +125,7 @@ func executeModelCall(ctx context.Context, opts modelOptions) (modelCallOutput, 
 		Thinking:       thinking,
 		ThinkingBudget: opts.ThinkingBudget,
 		Temperature:    temperature,
+		ContextBand:    contextBandValue(opts.ContextBand),
 	}
 	if req.CallID == "" {
 		if req.TaskID != "" && req.StepID != "" {
@@ -146,16 +149,18 @@ func executeModelCall(ctx context.Context, opts modelOptions) (modelCallOutput, 
 		return modelCallOutput{}, err
 	}
 	return modelCallOutput{
-		CallID:     req.CallID,
-		Provider:   resp.Provider,
-		Model:      resp.Model,
-		Content:    resp.Content,
-		Usage:      resp.Usage,
-		Cost:       resp.Cost,
-		LatencyMS:  resp.Latency.Milliseconds(),
-		StopReason: resp.StopReason,
-		Truncated:  resp.Truncated,
-		Usable:     resp.Usable(),
+		CallID:          req.CallID,
+		Provider:        resp.Provider,
+		Model:           resp.Model,
+		Content:         resp.Content,
+		Usage:           resp.Usage,
+		Cost:            resp.Cost,
+		LatencyMS:       resp.Latency.Milliseconds(),
+		StopReason:      resp.StopReason,
+		Truncated:       resp.Truncated,
+		Usable:          resp.Usable(),
+		Outcome:         string(resp.Outcome()),
+		ReasoningTokens: resp.ReasoningTokens,
 	}, nil
 }
 
@@ -163,11 +168,12 @@ func newLocalProvider(format string, opts modelOptions, credential string) (mode
 	switch format {
 	case "openai":
 		return openai.New(openai.Config{
-			Name:     opts.ProviderName,
-			Model:    opts.ProviderModel,
-			Endpoint: opts.Endpoint,
-			APIKey:   credential,
-			Timeout:  opts.Timeout,
+			Name:            opts.ProviderName,
+			Model:           opts.ProviderModel,
+			Endpoint:        opts.Endpoint,
+			APIKey:          credential,
+			Timeout:         opts.Timeout,
+			SamplingProfile: opts.SamplingProfile,
 		})
 	case "anthropic":
 		return anthropic.New(anthropic.Config{

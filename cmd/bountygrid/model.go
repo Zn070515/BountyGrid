@@ -24,22 +24,24 @@ type modelOptions struct {
 	Redacted    bool
 	Escalation  string
 
-	Call           bool
-	Endpoint       string
-	ProviderModel  string
-	ProviderName   string
-	ProviderFormat string
-	APIKeyEnv      string
-	Prompt        string
-	PromptFile    string
-	Program       string
-	Step          string
-	Timeout       time.Duration
-	CallID         string
-	Persist        bool
-	Thinking       string
-	ThinkingBudget int
-	Temperature    float64
+	Call            bool
+	Endpoint        string
+	ProviderModel   string
+	ProviderName    string
+	ProviderFormat  string
+	APIKeyEnv       string
+	Prompt          string
+	PromptFile      string
+	Program         string
+	Step            string
+	Timeout         time.Duration
+	CallID          string
+	Persist         bool
+	Thinking        string
+	ThinkingBudget  int
+	Temperature     float64
+	SamplingProfile string
+	ContextBand     string
 }
 
 type modelPlan struct {
@@ -93,6 +95,10 @@ func parseModelOptions(args []string) (modelOptions, error) {
 	fs.StringVar(&o.Thinking, "thinking", "", "thinking mode: auto|on|off")
 	fs.IntVar(&o.ThinkingBudget, "thinking-budget", 0, "reasoning token budget when thinking is on")
 	fs.Float64Var(&o.Temperature, "temperature", -1, "sampling temperature; -1 leaves the server default")
+	fs.StringVar(&o.SamplingProfile, "sampling-profile", os.Getenv("BOUNTYGRID_MODEL_SAMPLING_PROFILE"),
+		"optional request profile: generic|qwen4")
+	fs.StringVar(&o.ContextBand, "context-band", "auto",
+		"latency budget: auto|interactive (<=32K input+output)|batch")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -106,6 +112,17 @@ func parseModelOptions(args []string) (modelOptions, error) {
 		return o, err
 	}
 	return o, nil
+}
+
+func contextBandValue(raw string) model.ContextBand {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "interactive":
+		return model.BandInteractive
+	case "batch":
+		return model.BandBatch
+	default:
+		return model.BandAny
+	}
 }
 
 func runModel(ctx context.Context, args []string) error {
@@ -136,6 +153,7 @@ func buildModelPlan(opts modelOptions) (modelPlan, error) {
 		Escalation:  model.EscalationReason(strings.ToUpper(strings.TrimSpace(opts.Escalation))),
 		MaxTokens:   opts.MaxTokens,
 		Budget:      domain.Money{Amount: opts.Budget, Currency: "CNY"},
+		ContextBand: contextBandValue(opts.ContextBand),
 	}
 	if !req.Purpose.Valid() {
 		return modelPlan{}, fmt.Errorf("model: invalid purpose %q", opts.Purpose)
@@ -209,7 +227,7 @@ func validateCallOptions(fs *flag.FlagSet, o modelOptions) error {
 	callOnly := []string{
 		"endpoint", "provider-model", "provider-name", "provider-format", "api-key-env",
 		"prompt", "prompt-file", "program", "step", "timeout", "call-id", "persist",
-		"thinking", "thinking-budget", "temperature",
+		"thinking", "thinking-budget", "temperature", "sampling-profile",
 	}
 	if !o.Call {
 		for _, name := range callOnly {
@@ -244,6 +262,16 @@ func validateCallOptions(fs *flag.FlagSet, o modelOptions) error {
 	case "", "openai", "anthropic":
 	default:
 		return fmt.Errorf("model: invalid provider format %q", o.ProviderFormat)
+	}
+	switch strings.ToLower(strings.TrimSpace(o.SamplingProfile)) {
+	case "", "generic", "qwen4":
+	default:
+		return fmt.Errorf("model: invalid sampling profile %q", o.SamplingProfile)
+	}
+	switch strings.ToLower(strings.TrimSpace(o.ContextBand)) {
+	case "", "auto", "interactive", "batch":
+	default:
+		return fmt.Errorf("model: invalid context band %q", o.ContextBand)
 	}
 	switch strings.ToLower(strings.TrimSpace(o.Thinking)) {
 	case "", "auto", "on", "off":

@@ -279,6 +279,12 @@ type Options struct {
 	// providers. A LOCAL_NETWORK provider must pin an IP literal inside one of
 	// these CIDRs; without a matching prefix Router.New rejects it.
 	TrustedNetworks []netip.Prefix
+	// InteractiveContextTokens bounds input+output for ContextBand INTERACTIVE.
+	// Zero uses 32768, a latency budget rather than a model capability limit.
+	InteractiveContextTokens int
+	// BatchContextTokens optionally bounds ContextBand BATCH. Zero adds no
+	// band cap beyond each provider's MaxContextTokens.
+	BatchContextTokens int
 }
 
 type Router struct {
@@ -295,6 +301,8 @@ type Router struct {
 	requireStableCallID bool
 	policy              PolicyResolver
 	trusted             []netip.Prefix
+	interactiveTokens   int
+	batchTokens         int
 }
 
 func New(opts Options) (*Router, error) {
@@ -333,11 +341,18 @@ func New(opts Options) (*Router, error) {
 	if opts.Now == nil {
 		opts.Now = func() time.Time { return time.Now().UTC() }
 	}
+	if opts.InteractiveContextTokens <= 0 {
+		opts.InteractiveContextTokens = 32 * 1024
+	}
+	if opts.BatchContextTokens < 0 {
+		return nil, fmt.Errorf("%w: batch context tokens must not be negative", ErrInvalidRequest)
+	}
 	return &Router{
 		providers: opts.Providers, infos: infos, index: index,
 		auditor: opts.Auditor, log: opts.CallLog, calls: opts.CallStore,
 		now: opts.Now, requireStableCallID: opts.RequireStableCallID,
 		policy: opts.PolicyResolver, trusted: trusted,
+		interactiveTokens: opts.InteractiveContextTokens, batchTokens: opts.BatchContextTokens,
 	}, nil
 }
 
@@ -425,9 +440,16 @@ func (r *Router) CandidatesContext(ctx context.Context, req ModelRequest) ([]Pro
 }
 
 func (r *Router) candidatesFor(req ModelRequest, policy ModelPolicy) []ProviderInfo {
+	bandLimit := 0
+	switch req.ContextBand {
+	case BandInteractive:
+		bandLimit = r.interactiveTokens
+	case BandBatch:
+		bandLimit = r.batchTokens
+	}
 	out := make([]ProviderInfo, 0, len(r.infos))
 	for _, info := range r.infos {
-		if !eligible(req, policy, info, r.trusted) {
+		if !eligible(req, policy, info, r.trusted, bandLimit) {
 			continue
 		}
 		out = append(out, info)
@@ -461,7 +483,7 @@ func (r *Router) resolvePolicy(ctx context.Context, req ModelRequest) (ModelPoli
 	return policy, nil
 }
 
-func eligible(req ModelRequest, policy ModelPolicy, info ProviderInfo, trusted []netip.Prefix) bool {
+func eligible(req ModelRequest, policy ModelPolicy, info ProviderInfo, trusted []netip.Prefix, bandLimit int) bool {
 	class := req.EffectiveDataClass()
 	// SENSITIVE data never leaves the process, even to a trusted LAN model:
 	// LOCAL_NETWORK is a different host and may log or forward the prompt.
@@ -493,6 +515,9 @@ func eligible(req ModelRequest, policy ModelPolicy, info ProviderInfo, trusted [
 		if PromptTokens(req)+req.MaxTokens > info.MaxContextTokens {
 			return false
 		}
+	}
+	if bandLimit > 0 && PromptTokens(req)+req.MaxTokens > bandLimit {
+		return false
 	}
 	for _, c := range req.RequiredCapabilities {
 		if !info.SupportsCapability(c) {

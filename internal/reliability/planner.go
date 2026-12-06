@@ -3,6 +3,7 @@ package reliability
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -200,6 +201,12 @@ type LoopConfig struct {
 	// set, otherwise 5.
 	MaxSteps int
 	Detector *LoopDetector
+	// GoalReached reports whether the step just executed satisfied the session
+	// goal. When it returns true the loop stops with StopCompleted instead of
+	// spending the remaining budget on redundant verification. Nil keeps the
+	// old behaviour. This is the wrap-up hook for small models that keep
+	// re-running a green acceptance suite instead of terminating.
+	GoalReached func(*ResearchSession, ExecutedStep) bool
 	// Store checkpoints the session after every executed step and at exit, so
 	// a STALLED/PARKED/HANDOFF session survives a process restart. Nil keeps
 	// the loop in-memory only.
@@ -209,7 +216,12 @@ type LoopConfig struct {
 	// crash may have produced a side effect, so an in-memory loop must be an
 	// explicit, named choice rather than an omission.
 	AllowEphemeral bool
-	Now            func() time.Time
+	// RequireProposerUsage rejects a proposer that cannot report usage. A
+	// model-backed production loop should set it so the session budget can be
+	// reconciled with the ModelCallAttempt ledger instead of silently charging
+	// zero tokens.
+	RequireProposerUsage bool
+	Now                  func() time.Time
 }
 
 // Loop is the deterministic short-horizon controller.
@@ -222,6 +234,7 @@ type Loop struct {
 	contextBudget ContextBudget
 	maxSteps      int
 	detector      *LoopDetector
+	goalReached   func(*ResearchSession, ExecutedStep) bool
 	store         SessionStore
 	now           func() time.Time
 }
@@ -231,11 +244,21 @@ func NewLoop(cfg LoopConfig) (*Loop, error) {
 	if cfg.Proposer == nil {
 		return nil, fmt.Errorf("%w: proposer is nil", ErrLoopConfiguration)
 	}
+	if cfg.RequireProposerUsage {
+		if _, ok := cfg.Proposer.(UsageProposer); !ok {
+			return nil, fmt.Errorf("%w: proposer %T does not implement UsageProposer", ErrLoopConfiguration, cfg.Proposer)
+		}
+	}
 	if cfg.Executor == nil {
 		return nil, fmt.Errorf("%w: executor is nil", ErrLoopConfiguration)
 	}
 	if cfg.Store == nil && !cfg.AllowEphemeral {
 		return nil, fmt.Errorf("%w: LoopConfig.Store is nil (set AllowEphemeral to run without checkpointing)", ErrSessionStoreRequired)
+	}
+	if cfg.Store != nil {
+		if _, ok := cfg.Store.(SessionLeaseStore); !ok {
+			return nil, fmt.Errorf("%w: %T", ErrSessionLeaseRequired, cfg.Store)
+		}
 	}
 	if err := cfg.Authorization.Validate(); err != nil {
 		return nil, err
@@ -267,9 +290,28 @@ func NewLoop(cfg LoopConfig) (*Loop, error) {
 		contextBudget: cfg.ContextBudget,
 		maxSteps:      maxSteps,
 		detector:      cfg.Detector,
+		goalReached:   cfg.GoalReached,
 		store:         cfg.Store,
 		now:           cfg.Now,
 	}, nil
+}
+
+// VerifiedFactGoal returns a GoalReached callback satisfied once the session
+// holds a VERIFIED_FACT. FactRecord.Validate already enforces the evidence,
+// COMPLETED receipt and VERIFIED verification gates for that level, so this
+// helper does not re-implement them.
+func VerifiedFactGoal() func(*ResearchSession, ExecutedStep) bool {
+	return func(session *ResearchSession, _ ExecutedStep) bool {
+		if session == nil {
+			return false
+		}
+		for _, fact := range session.KnownFacts {
+			if fact.Claim.Level == LevelVerifiedFact {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // Run executes at most one action per iteration. A tool failure is observed and
@@ -287,6 +329,20 @@ func (l *Loop) Run(ctx context.Context, session *ResearchSession) (LoopResult, e
 	}
 	if session.State != StateRunning && session.State != StateCreated {
 		return LoopResult{}, fmt.Errorf("%w: session state is %s", ErrInvalidClaim, session.State)
+	}
+	// Execution ownership covers the whole Run, not one Save. Without it two
+	// workers could load the same snapshot and execute different steps; the
+	// revision CAS would then reject one writer but both side effects happened.
+	if l.store != nil {
+		leaseStore, ok := l.store.(SessionLeaseStore)
+		if !ok {
+			return LoopResult{SessionID: session.ID}, fmt.Errorf("%w: %T", ErrSessionLeaseRequired, l.store)
+		}
+		lease, err := leaseStore.Claim(ctx, session.ID)
+		if err != nil {
+			return LoopResult{SessionID: session.ID}, err
+		}
+		defer lease.Release()
 	}
 	// A session loaded from a crashed process may still contain STARTED
 	// attempts. No execution can be in flight in this run, so treat their
@@ -346,6 +402,19 @@ func (l *Loop) Run(ctx context.Context, session *ResearchSession) (LoopResult, e
 		// make the persisted budget understate real spend.
 		session.Budget.AddTokens(usage.Total())
 		if err != nil {
+			// Persist the charge before aborting. A provider can bill a timed-out
+			// call; if the run's ctx is already canceled, detach so the checkpoint
+			// can still be written.
+			if usage.Total() > 0 {
+				persistCtx := context.Background()
+				if ctx != nil {
+					persistCtx = context.WithoutCancel(ctx)
+				}
+				if cerr := l.checkpoint(persistCtx, session); cerr != nil {
+					return result, errors.Join(
+						fmt.Errorf("reliability: proposer: %w", err), cerr)
+				}
+			}
 			return result, fmt.Errorf("reliability: proposer: %w", err)
 		}
 		// Stop if the call exhausted the token ceiling: the proposal was
@@ -526,6 +595,18 @@ func (l *Loop) Run(ctx context.Context, session *ResearchSession) (LoopResult, e
 		})
 		lastObservation = &obs
 		lastFailure = cloneFailurePtr(failure)
+
+		// Goal satisfaction wins over a later stall: re-running a green
+		// acceptance suite is redundant, not progress. The checkpoint records
+		// COMPLETED so a restart does not resume the loop.
+		if l.goalReached != nil && l.goalReached(session, result.Steps[len(result.Steps)-1]) {
+			result.Stop = StopCompleted
+			session.State = StateCompleted
+			if err := l.checkpoint(ctx, session); err != nil {
+				return result, err
+			}
+			break
+		}
 
 		if detection.Verdict == DetectionStalled {
 			result.Stop = StopStalled

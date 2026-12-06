@@ -93,6 +93,61 @@ func TestLoopUsageIsUnboundedWhenMaxTokensIsZero(t *testing.T) {
 	}
 }
 
+type cancelingUsageProposer struct {
+	cancel context.CancelFunc
+}
+
+func (p *cancelingUsageProposer) Propose(ctx context.Context, in ProposeInput) ([]ActionProposal, error) {
+	proposals, _, err := p.ProposeWithUsage(ctx, in)
+	return proposals, err
+}
+
+func (p *cancelingUsageProposer) ProposeWithUsage(context.Context, ProposeInput) ([]ActionProposal, ProposerUsage, error) {
+	p.cancel()
+	return nil, ProposerUsage{InputTokens: 7, OutputTokens: 3}, errors.New("provider timeout")
+}
+
+// Usage must be durable even when the proposer fails and the caller's context
+// is already canceled: the provider may have billed the timed-out call.
+func TestLoopPersistsUsageWhenProposerFails(t *testing.T) {
+	store := &capturingSessionStore{}
+	ctx, cancel := context.WithCancel(context.Background())
+	proposer := &cancelingUsageProposer{cancel: cancel}
+	s := loopSession(t)
+	loop, err := NewLoop(LoopConfig{
+		Proposer: proposer, Executor: &fakeExecutor{}, Authorization: loopAuthorization(),
+		MaxSteps: 1, Store: store, Now: fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, s); err == nil {
+		t.Fatal("expected the proposer error to abort the run")
+	}
+	saved := store.last()
+	if saved == nil {
+		t.Fatal("usage was not checkpointed after the proposer error")
+	}
+	if saved.Budget.TokensUsed != 10 {
+		t.Fatalf("persisted tokens = %d, want 10", saved.Budget.TokensUsed)
+	}
+}
+
+func TestNewLoopRequiresProposerUsage(t *testing.T) {
+	cfg := LoopConfig{
+		Proposer: &fakeProposer{}, Executor: &fakeExecutor{},
+		Authorization: loopAuthorization(), AllowEphemeral: true, Now: fixedNow,
+		RequireProposerUsage: true,
+	}
+	if _, err := NewLoop(cfg); !errors.Is(err, ErrLoopConfiguration) {
+		t.Fatalf("plain proposer err = %v, want ErrLoopConfiguration", err)
+	}
+	cfg.Proposer = &usageProposer{}
+	if _, err := NewLoop(cfg); err != nil {
+		t.Fatalf("usage proposer rejected: %v", err)
+	}
+}
+
 func TestProposerUsageIgnoresNegativeAndReportsTotal(t *testing.T) {
 	if got := (ProposerUsage{InputTokens: -1, OutputTokens: 5}).Total(); got != 0 {
 		t.Fatalf("negative usage total = %d, want 0", got)

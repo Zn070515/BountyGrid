@@ -6,6 +6,8 @@ package submit
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,10 +38,10 @@ type Store interface {
 	GetFinding(ctx context.Context, id domain.FindingID) (domain.Finding, error)
 	GetVerification(ctx context.Context, id string) (domain.Verification, error)
 	GetSubmissionByReport(ctx context.Context, reportID string) (domain.Submission, bool, error)
-	ReserveSubmissionIntent(ctx context.Context, reportID, approvalID string, now time.Time) (bool, error)
-	MarkSubmissionIntentSent(ctx context.Context, reportID string) error
-	MarkSubmissionIntentAmbiguous(ctx context.Context, reportID string) error
-	ReleaseSubmissionIntent(ctx context.Context, reportID string) error
+	ReserveSubmissionIntent(ctx context.Context, reportID, approvalID, ownerToken string, now time.Time) (bool, error)
+	MarkSubmissionIntentSent(ctx context.Context, reportID, ownerToken string) error
+	MarkSubmissionIntentAmbiguous(ctx context.Context, reportID, ownerToken string) error
+	ReleaseSubmissionIntent(ctx context.Context, reportID, ownerToken string) error
 	RecordSubmission(ctx context.Context, s domain.Submission, d domain.ReportDraft) error
 }
 
@@ -81,6 +83,15 @@ type DryRunner interface {
 type DryRunSubmitter struct{}
 
 func (DryRunSubmitter) IsDryRun() bool { return true }
+
+func submissionIntentToken() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
 
 func (DryRunSubmitter) Submit(ctx context.Context, req Request) (Result, error) {
 	return Result{
@@ -199,7 +210,11 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 	// Claim the single in-flight slot before the gateway consumes the approval.
 	// If another submit already holds it, do not consume an approval or call the
 	// platform.
-	reserved, err := s.store.ReserveSubmissionIntent(ctx, draft.ID, in.Approval.ID, now)
+	ownerToken, err := submissionIntentToken()
+	if err != nil {
+		return domain.Submission{}, fmt.Errorf("submit: create intent token: %w", err)
+	}
+	reserved, err := s.store.ReserveSubmissionIntent(ctx, draft.ID, in.Approval.ID, ownerToken, now)
 	if err != nil {
 		return domain.Submission{}, fmt.Errorf("submit: reserve submission: %w", err)
 	}
@@ -211,7 +226,7 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 		if keepIntent {
 			return
 		}
-		_ = s.store.ReleaseSubmissionIntent(context.WithoutCancel(ctx), draft.ID)
+		_ = s.store.ReleaseSubmissionIntent(context.WithoutCancel(ctx), draft.ID, ownerToken)
 	}()
 
 	requestID := fmt.Sprintf("submit/%s/%s", draft.ID, in.Approval.ID)
@@ -261,7 +276,7 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 	}
 	keepIntent = true
 	if !drySubmitter {
-		if err := s.store.MarkSubmissionIntentSent(ctx, draft.ID); err != nil {
+		if err := s.store.MarkSubmissionIntentSent(ctx, draft.ID, ownerToken); err != nil {
 			keepIntent = false
 			return domain.Submission{}, fmt.Errorf("submit: mark intent sent: %w", err)
 		}
@@ -274,7 +289,7 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 		perr := fmt.Errorf("%w: %v", ErrPlatformSubmit, err)
 		if drySubmitter || errors.Is(err, ErrNotSent) {
 			// The adapter proved the platform never received the report.
-			_ = s.store.ReleaseSubmissionIntent(context.WithoutCancel(ctx), draft.ID)
+			_ = s.store.ReleaseSubmissionIntent(context.WithoutCancel(ctx), draft.ID, ownerToken)
 			keepIntent = false
 			if aerr := s.appendAudit(ctx, draft, decision, in.Approval, "SUBMIT_NOT_SENT", now); aerr != nil {
 				return domain.Submission{}, errors.Join(perr, aerr)
@@ -283,7 +298,7 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 		}
 		// The request may have reached the platform. Keep the intent in
 		// AMBIGUOUS: never retry automatically, reconcile manually.
-		if merr := s.store.MarkSubmissionIntentAmbiguous(ctx, draft.ID); merr != nil {
+		if merr := s.store.MarkSubmissionIntentAmbiguous(ctx, draft.ID, ownerToken); merr != nil {
 			perr = errors.Join(perr, fmt.Errorf("submit: mark intent ambiguous: %w", merr))
 		}
 		if aerr := s.appendAudit(ctx, draft, decision, in.Approval, "SUBMIT_AMBIGUOUS", now); aerr != nil {
@@ -294,7 +309,7 @@ func (s *Service) Submit(ctx context.Context, in Input) (domain.Submission, erro
 	if result.Receipt == "" || result.Status == "" {
 		perr := fmt.Errorf("%w: submitter returned no receipt/status", ErrPlatformSubmit)
 		if !drySubmitter {
-			if merr := s.store.MarkSubmissionIntentAmbiguous(ctx, draft.ID); merr != nil {
+			if merr := s.store.MarkSubmissionIntentAmbiguous(ctx, draft.ID, ownerToken); merr != nil {
 				perr = errors.Join(perr, fmt.Errorf("submit: mark intent ambiguous: %w", merr))
 			}
 		}

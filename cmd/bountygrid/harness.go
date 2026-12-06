@@ -107,7 +107,12 @@ func runHarness(ctx context.Context, args []string) error {
 	// revisions and the epoch immediately before sending.
 	revocations := capability.PostgresRevocationRegistry{Store: repo}
 	h.SetRevocationRegistry(revocations)
-	h.SetGrantValidator(capability.ProgramValidator{Programs: repo, Revocations: revocations})
+	h.SetGrantValidator(capability.ProgramValidator{Programs: repo, Accounts: repo, Revocations: revocations})
+	// Fail closed at startup: memory receipts/quota/revocations are for tests,
+	// not for an execution surface that can produce real side effects.
+	if err := h.RequireProductionExecution(); err != nil {
+		return err
+	}
 	if opts.Workspace != "" {
 		if err := h.SetWorkspace(opts.Workspace); err != nil {
 			return err

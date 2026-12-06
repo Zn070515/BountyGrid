@@ -439,3 +439,149 @@ func TestCompleteIgnoresEnvironmentProxy(t *testing.T) {
 		t.Fatalf("content = %q", resp.Content)
 	}
 }
+
+type qwen4Body struct {
+	Model              string         `json:"model"`
+	Temperature        *float64       `json:"temperature"`
+	TopP               *float64       `json:"top_p"`
+	TopK               *int           `json:"top_k"`
+	PresencePenalty    *float64       `json:"presence_penalty"`
+	ReasoningEffort    string         `json:"reasoning_effort"`
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs"`
+}
+
+func completeWithQwen4Profile(t *testing.T, cfg Config, req model.ModelRequest) qwen4Body {
+	t.Helper()
+	var got qwen4Body
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer srv.Close()
+	cfg.Model = "qwen4-35b-a3b-balanced"
+	cfg.Endpoint = srv.URL
+	p, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestQwen4ProfileThinkingOffUsesNonThinkingSampling(t *testing.T) {
+	got := completeWithQwen4Profile(t, Config{SamplingProfile: "qwen4"}, model.ModelRequest{
+		Input: []model.Message{{Role: "user", Content: "hi"}}, MaxTokens: 64, Thinking: model.ThinkingOff,
+	})
+	if got.Temperature == nil || *got.Temperature != 0.7 {
+		t.Fatalf("temperature = %v, want 0.7", got.Temperature)
+	}
+	if got.TopP == nil || *got.TopP != 0.8 {
+		t.Fatalf("top_p = %v, want 0.8", got.TopP)
+	}
+	if got.TopK == nil || *got.TopK != 20 {
+		t.Fatalf("top_k = %v, want 20", got.TopK)
+	}
+	if got.PresencePenalty == nil || *got.PresencePenalty != 1.5 {
+		t.Fatalf("presence_penalty = %v, want 1.5", got.PresencePenalty)
+	}
+	if got.ReasoningEffort != "none" {
+		t.Fatalf("reasoning_effort = %q, want none", got.ReasoningEffort)
+	}
+	if v, ok := got.ChatTemplateKwargs["enable_thinking"].(bool); !ok || v {
+		t.Fatalf("enable_thinking = %v, want false", got.ChatTemplateKwargs["enable_thinking"])
+	}
+}
+
+func TestQwen4ProfileThinkingOnUsesThinkingSampling(t *testing.T) {
+	got := completeWithQwen4Profile(t, Config{SamplingProfile: "qwen4"}, model.ModelRequest{
+		Input: []model.Message{{Role: "user", Content: "hi"}}, MaxTokens: 256, Thinking: model.ThinkingOn,
+	})
+	if got.Temperature == nil || *got.Temperature != 1.0 {
+		t.Fatalf("temperature = %v, want 1.0", got.Temperature)
+	}
+	if got.TopP == nil || *got.TopP != 0.95 {
+		t.Fatalf("top_p = %v, want 0.95", got.TopP)
+	}
+	if got.PresencePenalty != nil {
+		t.Fatalf("presence_penalty = %v, want omitted", *got.PresencePenalty)
+	}
+	if got.ReasoningEffort != "" {
+		t.Fatalf("reasoning_effort = %q, want omitted", got.ReasoningEffort)
+	}
+}
+
+func TestQwen4ProfileHonorsExplicitTemperature(t *testing.T) {
+	temp := 0.2
+	got := completeWithQwen4Profile(t, Config{SamplingProfile: "qwen4"}, model.ModelRequest{
+		Input: []model.Message{{Role: "user", Content: "hi"}}, MaxTokens: 64,
+		Thinking: model.ThinkingOff, Temperature: &temp,
+	})
+	if got.Temperature == nil || *got.Temperature != 0.2 {
+		t.Fatalf("temperature = %v, want the explicit 0.2", got.Temperature)
+	}
+}
+
+func TestGenericProfileLeavesSamplingToServer(t *testing.T) {
+	got := completeWithQwen4Profile(t, Config{}, model.ModelRequest{
+		Input: []model.Message{{Role: "user", Content: "hi"}}, MaxTokens: 64, Thinking: model.ThinkingOff,
+	})
+	if got.Temperature != nil || got.TopP != nil || got.TopK != nil || got.PresencePenalty != nil {
+		t.Fatalf("generic profile sent sampling overrides: %+v", got)
+	}
+	if got.ReasoningEffort != "" {
+		t.Fatalf("generic profile sent reasoning_effort %q", got.ReasoningEffort)
+	}
+}
+
+func TestNewRejectsUnknownSamplingProfile(t *testing.T) {
+	if _, err := New(Config{Model: "m", Endpoint: "http://127.0.0.1:8080/v1", SamplingProfile: "qwen9"}); err == nil {
+		t.Fatal("New accepted an unknown sampling profile")
+	}
+}
+
+func TestCompleteParsesReasoningAndOutcome(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"answer","reasoning_content":"chain of thought"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":4}}}`)
+	}))
+	defer srv.Close()
+	p, err := New(Config{Model: "m", Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.Complete(context.Background(), model.ModelRequest{
+		Input: []model.Message{{Role: "user", Content: "hi"}}, MaxTokens: 16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reasoning != "chain of thought" || resp.ReasoningTokens != 4 {
+		t.Fatalf("reasoning = %q tokens=%d", resp.Reasoning, resp.ReasoningTokens)
+	}
+	if resp.Outcome() != model.OutcomeAnswered {
+		t.Fatalf("outcome = %q", resp.Outcome())
+	}
+}
+
+func TestCompleteMarksContentFilterRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":3,"completion_tokens":0}}`)
+	}))
+	defer srv.Close()
+	p, err := New(Config{Model: "m", Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.Complete(context.Background(), model.ModelRequest{
+		Input: []model.Message{{Role: "user", Content: "hi"}}, MaxTokens: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Refused || resp.Outcome() != model.OutcomeRefused || resp.Usable() {
+		t.Fatalf("refused=%v outcome=%q usable=%v", resp.Refused, resp.Outcome(), resp.Usable())
+	}
+}

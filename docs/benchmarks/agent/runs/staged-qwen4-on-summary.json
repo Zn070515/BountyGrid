@@ -1,0 +1,20 @@
+[
+  {
+    "run": 1,
+    "thinking": "on",
+    "stages": 4,
+    "completed": [
+      "text",
+      "stats",
+      "store",
+      "cli"
+    ],
+    "all_stages_ok": true,
+    "final_full_ok": true,
+    "success": true,
+    "total_wall_s": 31.2,
+    "total_input_tokens": 57996,
+    "total_output_tokens": 4562,
+    "final_output_tail": ""
+  }
+]

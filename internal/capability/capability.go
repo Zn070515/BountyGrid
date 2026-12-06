@@ -70,9 +70,34 @@ type Broker interface {
 // DurableBroker is a Broker whose daily counter survives a process restart.
 // A production proxy requires one: forwarding on a non-durable counter lets a
 // restart (or a second process) reset the platform's daily budget.
+//
+// Durable covers the daily counter only. RPS and concurrency state live in the
+// MemoryBroker's process-local limiter map; see LimitScope. Two processes that
+// share only a database each get a full RPS/concurrency budget. Deployments
+// with more than one worker must route the same account+program+interface
+// through one Broker process (or add a cross-process coordinator with an ADR);
+// Durable() == true must not be read as "every limit is global".
 type DurableBroker interface {
 	Broker
 	Durable() bool
+}
+
+// LimitScope reports which of the three broker limits are coordinated beyond
+// this process. It exists so callers and operators cannot mistake a durable
+// daily counter for globally shared RPS/concurrency.
+type LimitScope struct {
+	// DailyQuota is true when the counter is stored outside this process.
+	DailyQuota bool
+	// RPS is always false for MemoryBroker: the rate schedule is in-process.
+	RPS bool
+	// Concurrency is always false for MemoryBroker: in-flight slots are
+	// in-process.
+	Concurrency bool
+}
+
+// LimitScope reports the coordination scope of this broker's limits.
+func (b *MemoryBroker) LimitScope() LimitScope {
+	return LimitScope{DailyQuota: b.Durable()}
 }
 
 // DailyQuota is the durable daily usage counter. Consume must atomically

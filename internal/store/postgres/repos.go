@@ -24,6 +24,10 @@ type Repo struct {
 
 func NewRepo(pool *pgxpool.Pool) *Repo { return &Repo{Pool: pool} }
 
+// Durable reports that the repository state survives a process restart. The
+// harness uses it to refuse production execution with an in-memory store.
+func (r *Repo) Durable() bool { return r != nil && r.Pool != nil }
+
 func mustJSON(v any) (string, error) {
 	b, err := json.Marshal(v)
 	if err != nil {

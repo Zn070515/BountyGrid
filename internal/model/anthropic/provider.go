@@ -170,12 +170,15 @@ func (p *Provider) Complete(ctx context.Context, req model.ModelRequest) (model.
 	if err := json.Unmarshal(payload, &out); err != nil {
 		return model.ModelResponse{}, fmt.Errorf("anthropic: decode response: %w", err)
 	}
-	var text strings.Builder
+	var text, reasoning strings.Builder
 	foundText := false
 	for _, block := range out.Content {
-		if block.Type == "text" {
+		switch block.Type {
+		case "text":
 			text.WriteString(block.Text)
 			foundText = true
+		case "thinking":
+			reasoning.WriteString(block.Text)
 		}
 	}
 	// A 200 with no text block (empty content, tool_use-only, thinking-only) is
@@ -191,6 +194,8 @@ func (p *Provider) Complete(ctx context.Context, req model.ModelRequest) (model.
 		Provider:   p.info.Name,
 		StopReason: out.StopReason,
 		Truncated:  out.StopReason == "max_tokens",
+		Reasoning:  reasoning.String(),
+		Refused:    out.StopReason == "refusal",
 	}, nil
 }
 
