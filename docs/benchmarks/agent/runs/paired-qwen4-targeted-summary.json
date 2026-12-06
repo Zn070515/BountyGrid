@@ -1,0 +1,77 @@
+{
+  "generated_at": "2026-12-06T13:33:05Z",
+  "model": "qwen4-35b-a3b-balanced",
+  "reps": 2,
+  "tasks": 4,
+  "paired": {
+    "overall": {
+      "on": {
+        "runs": 8,
+        "success_rate": 0.25,
+        "median_wall_s": 12.4,
+        "median_input_tokens": 67284.5,
+        "median_output_tokens": 1290.0,
+        "median_steps": 20.0
+      },
+      "off": {
+        "runs": 8,
+        "success_rate": 0.5,
+        "median_wall_s": 9.7,
+        "median_input_tokens": 60767.5,
+        "median_output_tokens": 1235.5,
+        "median_steps": 20.0
+      }
+    },
+    "bootstrap_success_diff_on_minus_off": {
+      "observed": -0.25,
+      "ci95": [
+        -0.75,
+        0.25
+      ],
+      "tasks": 4
+    },
+    "per_task": {
+      "t16_chemrealm_math": {
+        "on": {
+          "success": 1,
+          "runs": 2
+        },
+        "off": {
+          "success": 1,
+          "runs": 2
+        }
+      },
+      "t17_artflow_business_rules": {
+        "on": {
+          "success": 1,
+          "runs": 2
+        },
+        "off": {
+          "success": 0,
+          "runs": 2
+        }
+      },
+      "t20_artflow_authority": {
+        "on": {
+          "success": 0,
+          "runs": 2
+        },
+        "off": {
+          "success": 2,
+          "runs": 2
+        }
+      },
+      "t21_artflow_delivery": {
+        "on": {
+          "success": 0,
+          "runs": 2
+        },
+        "off": {
+          "success": 1,
+          "runs": 2
+        }
+      }
+    }
+  },
+  "scope_ab": {}
+}
