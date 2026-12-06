@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ import (
 // HTTPEvidenceRecorder persists a redacted request/response pair and returns
 // the Evidence ID the observation can cite.
 type HTTPEvidenceRecorder interface {
-	Record(ctx context.Context, ev domain.Evidence, requestBody, responseBody []byte, status int) (domain.EvidenceID, error)
+	Record(ctx context.Context, ev domain.Evidence, requestBody []byte, responseHeaders http.Header, responseBody []byte, status int) (domain.EvidenceID, error)
 }
 
 // HTTPToolConfig bounds one engagement's active requests. The tool enforces the
@@ -130,11 +131,10 @@ func (t *HTTPTool) Execute(ctx context.Context, tc harness.ToolContext) (harness
 	if target == "" {
 		return harness.ToolResult{}, fmt.Errorf("research: decision has no asset target")
 	}
-	scheme := "https"
-	if isLoopbackTarget(target) {
-		scheme = "http"
+	rawURL, err := buildRequestURL(target, path)
+	if err != nil {
+		return harness.ToolResult{}, err
 	}
-	rawURL := scheme + "://" + target + path
 	if tc.Egress == nil {
 		return harness.ToolResult{}, fmt.Errorf("research: http_request requires a grant-bound egress")
 	}
@@ -168,7 +168,7 @@ func (t *HTTPTool) Execute(ctx context.Context, tc harness.ToolContext) (harness
 			Transport: domain.TransportHTTPRequest, URL: rawURL,
 			PageTitle: "HTTP " + method + " " + path, CapturedAt: t.now(),
 		}
-		id, rerr := t.recorder.Record(ctx, ev, []byte(p.Body), body, resp.StatusCode)
+		id, rerr := t.recorder.Record(ctx, ev, []byte(p.Body), resp.Header, body, resp.StatusCode)
 		if rerr != nil {
 			return harness.ToolResult{}, fmt.Errorf("research: record http evidence: %w", rerr)
 		}
@@ -225,6 +225,31 @@ func sanitizeHeaders(in map[string]string) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// buildRequestURL handles both bare host[:port] assets and URL-form assets.
+// A URL-form asset keeps its scheme/host; a bare target defaults to https
+// except for loopback test servers.
+func buildRequestURL(target, path string) (string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", fmt.Errorf("research: decision has no asset target")
+	}
+	if strings.Contains(target, "://") {
+		u, err := url.Parse(target)
+		if err != nil || u.Host == "" {
+			return "", fmt.Errorf("research: invalid URL asset target %q", target)
+		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return "", fmt.Errorf("research: unsupported URL asset scheme %q", u.Scheme)
+		}
+		return u.Scheme + "://" + u.Host + path, nil
+	}
+	scheme := "https"
+	if isLoopbackTarget(target) {
+		scheme = "http"
+	}
+	return scheme + "://" + target + path, nil
 }
 
 func isLoopbackTarget(target string) bool {

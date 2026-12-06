@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -71,12 +72,21 @@ type candidateAnalysis struct {
 	Confidence      float64  `json:"confidence"`
 	MissingEvidence []string `json:"missing_evidence,omitempty"`
 	AssetKnown      bool     `json:"asset_known"`
+	MentionedHosts  []string `json:"mentioned_hosts,omitempty"`
+}
+
+type rejectedCandidate struct {
+	Title   string   `json:"title"`
+	AssetID string   `json:"asset_id"`
+	Reason  string   `json:"reason"`
+	Hosts   []string `json:"hosts,omitempty"`
 }
 
 type analyzeOutput struct {
 	Program    string              `json:"program"`
 	Model      string              `json:"model"`
 	Candidates []candidateAnalysis `json:"candidates"`
+	Rejected   []rejectedCandidate `json:"rejected,omitempty"`
 	Usage      model.Usage         `json:"usage"`
 	Evidence   []string            `json:"evidence_refs"`
 }
@@ -133,13 +143,13 @@ func runAnalyze(ctx context.Context, args []string) error {
 	if resp.Outcome() != model.OutcomeAnswered {
 		return fmt.Errorf("analyze: model response outcome %s", resp.Outcome())
 	}
-	candidates, err := parseCandidateAnalysis(resp.Content, program)
+	candidates, rejected, err := parseCandidateAnalysis(resp.Content, program)
 	if err != nil {
 		return err
 	}
 	return jsonEncoder().Encode(analyzeOutput{
 		Program: string(program.ID), Model: resp.Model,
-		Candidates: candidates, Usage: resp.Usage, Evidence: refs,
+		Candidates: candidates, Rejected: rejected, Usage: resp.Usage, Evidence: refs,
 	})
 }
 
@@ -215,7 +225,10 @@ func buildAnalyzePrompt(program domain.Program, evidence string) (string, string
 Return ONLY JSON: {"candidates":[{"title":"...","asset_id":"...","evidence_ref":"...","hypothesis":"...","why_suspicious":"...","severity_guess":"critical|high|medium|low|info","confidence":0.0,"missing_evidence":["..."]}]}
 Rules:
 - Candidates must be grounded in the supplied evidence; return fewer or none if the evidence does not justify them.
-- asset_id must be one of the program's in-scope asset IDs.
+- Only hosts listed in SCOPE ASSETS are valid. A candidate that depends on any other host is invalid and will be rejected.
+- asset_id must be the asset whose host the candidate actually concerns, not merely the page you were reading.
+- Client-side absence of a control does not prove the server lacks it; say what evidence would be needed.
+- Do not assign medium/high severity without evidence of impact; program rules such as "XSS needs cookie/worm impact" apply.
 - No exploit payloads or step-by-step attack instructions; describe the suspected weakness and what additional evidence would confirm it.
 - This is a hypothesis, not a verified finding.`
 	var b strings.Builder
@@ -231,32 +244,128 @@ Rules:
 	return b.String(), system
 }
 
-func parseCandidateAnalysis(content string, program domain.Program) ([]candidateAnalysis, error) {
+func parseCandidateAnalysis(content string, program domain.Program) ([]candidateAnalysis, []rejectedCandidate, error) {
 	start := strings.IndexByte(content, '{')
 	end := strings.LastIndexByte(content, '}')
 	if start < 0 || end <= start {
-		return nil, errors.New("analyze: model returned no JSON object")
+		return nil, nil, errors.New("analyze: model returned no JSON object")
 	}
 	var doc struct {
 		Candidates []candidateAnalysis `json:"candidates"`
 	}
 	if err := json.Unmarshal([]byte(content[start:end+1]), &doc); err != nil {
-		return nil, fmt.Errorf("analyze: decode candidates: %w", err)
+		return nil, nil, fmt.Errorf("analyze: decode candidates: %w", err)
 	}
-	known := make(map[string]struct{}, len(program.Scope.Include))
+	assets := make(map[string]domain.Asset, len(program.Scope.Include))
 	for _, asset := range program.Scope.Include {
-		known[string(asset.ID)] = struct{}{}
+		assets[string(asset.ID)] = asset
 	}
-	for i := range doc.Candidates {
-		_, doc.Candidates[i].AssetKnown = known[doc.Candidates[i].AssetID]
-		if doc.Candidates[i].Confidence < 0 {
-			doc.Candidates[i].Confidence = 0
+	accepted := make([]candidateAnalysis, 0, len(doc.Candidates))
+	rejected := make([]rejectedCandidate, 0)
+	for _, c := range doc.Candidates {
+		if c.Confidence < 0 {
+			c.Confidence = 0
 		}
-		if doc.Candidates[i].Confidence > 1 {
-			doc.Candidates[i].Confidence = 1
+		if c.Confidence > 1 {
+			c.Confidence = 1
+		}
+		c.MentionedHosts = mentionedHosts(c)
+		asset, known := assets[c.AssetID]
+		c.AssetKnown = known
+		if !known {
+			rejected = append(rejected, rejectedCandidate{Title: c.Title, AssetID: c.AssetID, Reason: "unknown asset_id", Hosts: c.MentionedHosts})
+			continue
+		}
+		if len(c.MentionedHosts) == 0 {
+			rejected = append(rejected, rejectedCandidate{Title: c.Title, AssetID: c.AssetID, Reason: "no concrete host in the candidate"})
+			continue
+		}
+		var outside []string
+		for _, host := range c.MentionedHosts {
+			if program.Scope.CheckAsset(domain.Asset{Value: host, InScope: true}) != domain.ScopeMatchIncluded {
+				outside = append(outside, host)
+			}
+		}
+		if len(outside) > 0 {
+			rejected = append(rejected, rejectedCandidate{
+				Title: c.Title, AssetID: c.AssetID,
+				Reason: "out-of-scope host: " + strings.Join(outside, ", "), Hosts: c.MentionedHosts,
+			})
+			continue
+		}
+		if !mentionedMatchesAsset(asset, c.MentionedHosts) {
+			rejected = append(rejected, rejectedCandidate{
+				Title: c.Title, AssetID: c.AssetID,
+				Reason: "asset_id does not match the mentioned host", Hosts: c.MentionedHosts,
+			})
+			continue
+		}
+		if c.Confidence < 0.2 {
+			c.SeverityGuess = "info"
+		}
+		accepted = append(accepted, c)
+	}
+	return accepted, rejected, nil
+}
+
+var (
+	urlHostRE   = regexp.MustCompile(`(?i)https?://([a-z0-9][a-z0-9.\-]*)`)
+	bareHostRE  = regexp.MustCompile(`(?i)\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24})\b`)
+	ipv4RE      = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	fileLikeTLD = map[string]struct{}{
+		"js": {}, "css": {}, "json": {}, "html": {}, "htm": {}, "php": {},
+		"png": {}, "jpg": {}, "jpeg": {}, "gif": {}, "svg": {}, "ico": {},
+		"woff": {}, "woff2": {}, "ttf": {}, "map": {}, "txt": {}, "xml": {},
+		"webp": {},
+	}
+)
+
+func mentionedHosts(c candidateAnalysis) []string {
+	text := strings.Join([]string{
+		c.Title, c.Hypothesis, c.WhySuspicious, strings.Join(c.MissingEvidence, " "),
+	}, "\n")
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(host string) {
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+		if host == "" {
+			return
+		}
+		if _, ok := seen[host]; ok {
+			return
+		}
+		seen[host] = struct{}{}
+		out = append(out, host)
+	}
+	for _, m := range urlHostRE.FindAllStringSubmatch(text, -1) {
+		add(m[1])
+	}
+	for _, m := range bareHostRE.FindAllStringSubmatch(text, -1) {
+		host := m[1]
+		if i := strings.LastIndexByte(host, '.'); i >= 0 {
+			if _, fileLike := fileLikeTLD[strings.ToLower(host[i+1:])]; fileLike {
+				continue
+			}
+		}
+		add(host)
+	}
+	for _, m := range ipv4RE.FindAllString(text, -1) {
+		add(m)
+	}
+	return out
+}
+
+func mentionedMatchesAsset(asset domain.Asset, hosts []string) bool {
+	pattern := strings.ToLower(strings.TrimSpace(asset.Value))
+	for _, host := range hosts {
+		if host == pattern {
+			return true
+		}
+		if strings.HasPrefix(pattern, "*.") && strings.HasSuffix(host, pattern[1:]) && len(host) > len(pattern)-1 {
+			return true
 		}
 	}
-	return doc.Candidates, nil
+	return false
 }
 
 func shortRef(id string) string {

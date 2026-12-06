@@ -128,7 +128,9 @@ bountygrid research `
   分析：读取已捕获的 Evidence（可同时给 scope/rules 证据）和真实 scope 资产，
   调用本地模型产出 `candidates[]` 假设（title/asset_id/evidence_ref/hypothesis/
   severity/confidence/missing_evidence），**不发任何新请求，也不产生 finding**。
-  它只用于人审前的线索整理。
+  它只用于人审前的线索整理。输出前会做 grounding：候选必须提到具体 host，
+  host 必须在 program scope 内，且 `asset_id` 必须对应提到的 host；否则进入
+  `rejected[]` 并写明原因。HTTP Evidence 现在保存脱敏后的 response headers。
 ```
 
 `Authorization`、`Evidence`、`AccountID` 不冻结在 `Config` 里：它们有有效期和

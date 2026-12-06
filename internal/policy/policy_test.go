@@ -1281,6 +1281,15 @@ func TestEngagementAllowsActiveHTTPUnderUnknownAutomation(t *testing.T) {
 	if d.Decision != domain.DecisionAllow || d.EngagementID != "eng/1" || d.EngagementHash == "" {
 		t.Fatalf("with engagement decision = %+v", d)
 	}
+	foundLimit := false
+	for _, l := range d.Constraints.PerInterfaceDailyLimits {
+		if l.Interface == "HTTP" && l.Amount == 2 {
+			foundLimit = true
+		}
+	}
+	if !foundLimit {
+		t.Fatalf("engagement daily HTTP limit missing: %+v", d.Constraints.PerInterfaceDailyLimits)
+	}
 }
 
 func TestEngagementCannotOverrideForbiddenOrWrongAsset(t *testing.T) {

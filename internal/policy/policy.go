@@ -468,6 +468,11 @@ func (e *Engine) Decide(ctx context.Context, dc DecisionContext) (domain.ActionD
 	c.MaxRPS = &rps
 	concurrency := 1
 	c.MaxConcurrency = &concurrency
+	// The engagement budget must survive process restarts and repeated runs.
+	// Map it onto the durable per-interface daily HTTP counter; Egress/broker
+	// then enforces the tighter of the program limit and this engagement cap.
+	c.PerInterfaceDailyLimits = append(c.PerInterfaceDailyLimits,
+		domain.DailyLimit{Interface: "HTTP", Amount: int64(dc.Engagement.MaxRequests)})
 	out.Constraints = &c
 	return out, nil
 }
