@@ -1,9 +1,11 @@
 # Research Worker 最小装配设计
 
-> 状态：M1 已实现（`internal/research` 库 + 测试，无 CLI）。目标是把已经存在的
-> `reliability.Loop`、`reliability.ModelProposer` 和 `harness.Harness` 装成一个
-> 可运行的研究会话，不新增自主调度、不新增真实扫描工具、不改变
-> Policy/Verification 的权威边界。
+> 状态：M1/M2/M3 已实现。`internal/research` 提供装配库，`bountygrid research`
+> 提供单次运行 CLI，`-promotion` 把已存在的 VERIFIED 验证接到
+> `VERIFIED_FACT`。仍不新增自主调度、不新增真实扫描工具、不改变
+> Policy/Verification 的权威边界。M2 的 session 持久化使用
+> `reliability.FileSessionStore`（单机、原子、0600）；PostgreSQL session store
+> 仍是后续工作。
 
 ## 1. 目标与非目标
 
@@ -31,8 +33,10 @@
 |---|---|
 | `worker.go` | `Config`、`RunInput`、`Worker`、`Run`：组装 `Loop` 与 checkpoint；`GoalReached` 默认 `VerifiedFactGoal()` |
 | `executor.go` | `HarnessExecutor`：`ActionProposal` → `harness.Execute` → `Observation` |
+| `promote.go` | `PromotingExecutor`：把已存在的 `domain.Verification` + durable receipts 转成 `VERIFIED_FACT` 附加到 observation；不自行验证 |
 | `worker_test.go` | `MaxSteps`、`GoalReached`、无效配置、nil session 的循环测试 |
 | `executor_test.go` | ALLOW、DENY、未知工具、idempotency key 的单测 |
+| `promote_test.go` | VERIFIED/非 VERIFIED、source 拒绝、回执缺失、执行错误的单测 |
 
 `internal/reliability` 不 import `harness`；装配依赖只出现在 `internal/research`。
 
@@ -65,20 +69,20 @@ promotion 产生 `VERIFIED_FACT`；`GoalReached: VerifiedFactGoal()` 看到该�
 
 ```go
 type Config struct {
-    Store    reliability.SessionStore
-    Proposer reliability.Proposer       // 通常是 *reliability.ModelProposer
-    Harness  *harness.Harness
-    Actor    domain.ActorRef
-    ProgramID domain.ProgramID
-    Purpose   string
-    MaxSteps  int
-    Detector  *reliability.LoopDetector
-    GoalReached func(*reliability.ResearchSession, reliability.ExecutedStep) bool
+    Store        reliability.SessionStore
+    Proposer     reliability.Proposer       // 通常是 *reliability.ModelProposer
+    Executor     reliability.Executor       // HarnessExecutor 或 PromotingExecutor
+    Compiler     *reliability.ContextCompiler
+    MaxSteps     int
+    Detector     *reliability.LoopDetector
+    GoalReached  func(*reliability.ResearchSession, reliability.ExecutedStep) bool
+    AllowEphemeral       bool
+    RequireProposerUsage bool
+    Now                  func() time.Time
 }
 
 type RunInput struct {
     Session       *reliability.ResearchSession
-    AccountID     domain.AccountID
     Authorization reliability.Authorization   // 每次 Run 重新提供
     Evidence      []reliability.EvidenceView  // 每次 Run 重新策展
     ContextBudget reliability.ContextBudget
@@ -86,6 +90,31 @@ type RunInput struct {
 
 func New(cfg Config) (*Worker, error)
 func (w *Worker) Run(ctx context.Context, in RunInput) (reliability.LoopResult, error)
+```
+
+### 4.1 CLI
+
+```powershell
+bountygrid research `
+  -authz docs/advices/research-authz.json `
+  -task task-1 -program prog-1 -objective "inspect scope" `
+  -endpoint http://127.0.0.1:8080/v1 -provider-model qwen4-35b-a3b-balanced `
+  -max-steps 5 -session-tokens 200000 `
+  [-session sess/... ] [-evidence ev-1,ev-2] [-promotion verify.json]
+```
+
+- `-authz` 是必填的操作者授权文件：`account_id`、`program_id`、
+  `allowed_actions`，以及 `expires_in_seconds`/`expires_at`。它只是
+  Authorization ceiling；`gateway.Evaluate/Authorize` 仍独立执行。
+- 不带 `-session` 时用 `-task`/`-program` 新建；checkpoint 写入
+  `-sessions`（默认 `.research-sessions/`，已 gitignore）。带 `-session` 时从
+  文件恢复。
+- `-evidence` 从 PostgreSQL 读取 Evidence 并生成 `EvidenceView`。
+- `-promotion` 与 `bountygrid verify -file` 使用同一个 JSON 形状：命令先运行
+  verifier（要求 Finding 已存在、receipt 与 AI-assisted human review 齐全），
+  把 `Verification` 持久化，然后在**第一个成功步骤**后附加一次
+  `VERIFIED_FACT`。没有通过 `VERIFIED` 的验证不会 promotion。
+- 输出是 `{session_id,state,stop,steps,tokens_used,revision}`。
 ```
 
 `Authorization`、`Evidence`、`AccountID` 不冻结在 `Config` 里：它们有有效期和
@@ -156,10 +185,13 @@ func (e *HarnessExecutor) Execute(ctx context.Context, p reliability.ActionPropo
 ## 9. 分阶段
 
 1. **M1（已完成）**：`internal/research` 库 + 测试，无 CLI、无后台循环。
-2. **M2**：`bountygrid research -run` CLI：DB session store、Authorization/Evidence
-   来源、单次 Run、显式 `-max-steps` 与超时。
-3. **M3**：验证步骤与 promotion 接线，真正产生 `VERIFIED_FACT` 并让
-   `VerifiedFactGoal` 生效；之后才考虑多 session 调度。
+2. **M2（已完成）**：`bountygrid research` CLI，单次 Run、显式 `-max-steps`、
+   操作者 authz、Evidence 加载与 file session checkpoint。PostgreSQL session
+   store 未实现（FileSessionStore 已是单机原子持久化）。
+3. **M3（已完成）**：`PromotingExecutor` + `-promotion`：先由 verifier 产生并
+   持久化 `VERIFIED`，再把 durable receipts 转成 `VERIFIED_FACT`，由
+   `VerifiedFactGoal` 触发 `COMPLETED`。真实验证输入仍由操作者提供；生产化的
+   verification/promotion 自动触发和多 session 调度仍待后续设计。
 
 ## 10. 开放问题
 
