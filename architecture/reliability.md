@@ -203,7 +203,7 @@ type Executor interface {
 - 进入新一轮 `Run`（或 `Resume`）时，任何残留 `STARTED` 会先转为 `INTERRUPTED`；上下文在 `FAILED APPROACHES` 中显示 `outcome_unknown do_not_repeat`。重放被阻止是 fail-safe：崩溃可能发生在工具已产生副作用之后。
 - 不存在“模型一次返回长程 plan 并自行执行”的路径；plan 只能体现为每步 1–3 个候选。
 - 执行错误不会中止循环：错误被转成 `FailureSignature`，写入 attempt，并进入下一轮上下文；只有 context/配置/状态校验错误才返回 error。
-- 停止原因显式：`NO_PROPOSALS`、`NO_ALLOWED_PROPOSALS`、`MAX_STEPS`、`BUDGET_EXHAUSTED`、`STALLED`。`STALLED` 时 session 进入 `STALLED`，`BUDGET_EXHAUSTED` 进入 `PARKED`；`STOP_STALLED` 附带 `DetectorAction` 供上层 handoff/escalate/park。
+- 停止原因显式：`NO_PROPOSALS`、`NO_ALLOWED_PROPOSALS`、`MAX_STEPS`、`BUDGET_EXHAUSTED`、`STALLED`、`COMPLETED`。`LoopConfig.GoalReached(session, step)` 在一步执行并记录后判定目标是否已满足；返回 true 时立即以 `COMPLETED` 停止并 checkpoint，避免小模型在验收已通过后继续重复验证直到步数上限。`VerifiedFactGoal()` 提供了默认实现：session 中出现 `VERIFIED_FACT` 即满足；该等级的 `FactRecord.Validate` 已强制 evidence、COMPLETED receipt 与 VERIFIED verification，因此不会绕过验证门。`STALLED` 时 session 进入 `STALLED`，`BUDGET_EXHAUSTED` 进入 `PARKED`；`STOP_STALLED` 附带 `DetectorAction` 供上层 handoff/escalate/park。目标判定先于停滞判定，避免“重复跑绿色验收”被误报为停滞。
 
 ## 5. LoopDetector / StallDetector
 

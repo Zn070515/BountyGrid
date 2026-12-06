@@ -201,6 +201,12 @@ type LoopConfig struct {
 	// set, otherwise 5.
 	MaxSteps int
 	Detector *LoopDetector
+	// GoalReached reports whether the step just executed satisfied the session
+	// goal. When it returns true the loop stops with StopCompleted instead of
+	// spending the remaining budget on redundant verification. Nil keeps the
+	// old behaviour. This is the wrap-up hook for small models that keep
+	// re-running a green acceptance suite instead of terminating.
+	GoalReached func(*ResearchSession, ExecutedStep) bool
 	// Store checkpoints the session after every executed step and at exit, so
 	// a STALLED/PARKED/HANDOFF session survives a process restart. Nil keeps
 	// the loop in-memory only.
@@ -228,6 +234,7 @@ type Loop struct {
 	contextBudget ContextBudget
 	maxSteps      int
 	detector      *LoopDetector
+	goalReached   func(*ResearchSession, ExecutedStep) bool
 	store         SessionStore
 	now           func() time.Time
 }
@@ -283,9 +290,28 @@ func NewLoop(cfg LoopConfig) (*Loop, error) {
 		contextBudget: cfg.ContextBudget,
 		maxSteps:      maxSteps,
 		detector:      cfg.Detector,
+		goalReached:   cfg.GoalReached,
 		store:         cfg.Store,
 		now:           cfg.Now,
 	}, nil
+}
+
+// VerifiedFactGoal returns a GoalReached callback satisfied once the session
+// holds a VERIFIED_FACT. FactRecord.Validate already enforces the evidence,
+// COMPLETED receipt and VERIFIED verification gates for that level, so this
+// helper does not re-implement them.
+func VerifiedFactGoal() func(*ResearchSession, ExecutedStep) bool {
+	return func(session *ResearchSession, _ ExecutedStep) bool {
+		if session == nil {
+			return false
+		}
+		for _, fact := range session.KnownFacts {
+			if fact.Claim.Level == LevelVerifiedFact {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // Run executes at most one action per iteration. A tool failure is observed and
@@ -569,6 +595,18 @@ func (l *Loop) Run(ctx context.Context, session *ResearchSession) (LoopResult, e
 		})
 		lastObservation = &obs
 		lastFailure = cloneFailurePtr(failure)
+
+		// Goal satisfaction wins over a later stall: re-running a green
+		// acceptance suite is redundant, not progress. The checkpoint records
+		// COMPLETED so a restart does not resume the loop.
+		if l.goalReached != nil && l.goalReached(session, result.Steps[len(result.Steps)-1]) {
+			result.Stop = StopCompleted
+			session.State = StateCompleted
+			if err := l.checkpoint(ctx, session); err != nil {
+				return result, err
+			}
+			break
+		}
 
 		if detection.Verdict == DetectionStalled {
 			result.Stop = StopStalled
