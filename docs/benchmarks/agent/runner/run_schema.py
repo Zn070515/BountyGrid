@@ -21,6 +21,7 @@ import uuid
 
 BASE = "http://127.0.0.1:8080/v1"
 MODEL = os.environ.get("BENCH_MODEL", "qwen4-35b-a3b-balanced")
+SAMPLING_PROFILE = os.environ.get("BENCH_SAMPLING_PROFILE", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("BENCH_SCHEMA_OUT") or os.path.join(HERE, "..", "runs", "schema.jsonl")
 SUMMARY = os.environ.get("BENCH_SCHEMA_SUMMARY") or os.path.join(HERE, "..", "runs", "schema-summary.json")
@@ -54,8 +55,15 @@ def call(prompt, tools=None, no_thinking=False, max_tokens=256):
         "model": MODEL,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
-        "temperature": 0,
     }
+    if SAMPLING_PROFILE.lower() == "qwen4":
+        if no_thinking:
+            body.update(temperature=0.7, top_p=0.8, top_k=20,
+                        presence_penalty=1.5, reasoning_effort="none")
+        else:
+            body.update(temperature=1.0, top_p=0.95, top_k=20)
+    else:
+        body["temperature"] = 0
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -173,6 +181,8 @@ def main():
                          "completion_tokens": r["usage"].get("completion_tokens"),
                          "wall_s": r["wall_s"], "finish": r["finish"]})
 
+    for row in rows:
+        row["sampling_profile"] = SAMPLING_PROFILE or "generic"
     with open(OUT, "a", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
