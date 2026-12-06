@@ -44,6 +44,7 @@ type snapshotWriter interface {
 	PutFacts(ctx context.Context, fs []domain.ObservedFact) error
 	GetAccount(ctx context.Context, id domain.AccountID) (domain.Account, error)
 	UpsertAccount(ctx context.Context, a domain.Account) error
+	GetProgram(ctx context.Context, id domain.ProgramID) (domain.Program, error)
 	UpsertProgram(ctx context.Context, p domain.Program) error
 }
 
@@ -360,6 +361,13 @@ func persistPrograms(ctx context.Context, w snapshotWriter, b adapter.ProgramBat
 		return err
 	}
 	for _, p := range b.Programs {
+		// A list page has no scope/policy. Do not let it overwrite a richer
+		// detail snapshot already stored for the same program.
+		if existing, err := w.GetProgram(ctx, p.ID); err == nil {
+			p = preserveProgramDetail(existing, p)
+		} else if !errors.Is(err, postgres.ErrNotFound) {
+			return fmt.Errorf("sync: load existing program %s: %w", p.ID, err)
+		}
 		if err := w.UpsertProgram(ctx, p); err != nil {
 			return fmt.Errorf("sync: persist program %s: %w", p.ID, err)
 		}
@@ -397,6 +405,26 @@ func mergeJoinedPrograms(ctx context.Context, w snapshotWriter, platform domain.
 		return fmt.Errorf("sync: persist joined programs for %s: %w", accountID, err)
 	}
 	return nil
+}
+
+// preserveProgramDetail keeps the richer scope/policy fields of an existing
+// detail snapshot when an incoming list record has no usable scope.
+func preserveProgramDetail(existing, incoming domain.Program) domain.Program {
+	if incoming.Scope.Access == domain.ScopeAccessGranted && incoming.Scope.ContentsKnown &&
+		len(incoming.Scope.Include) > 0 {
+		return incoming
+	}
+	incoming.Scope = existing.Scope
+	incoming.Eligibility = existing.Eligibility
+	incoming.Automation = existing.Automation
+	incoming.Constraints = existing.Constraints
+	incoming.Reward = existing.Reward
+	incoming.ModelEgressPolicy = existing.ModelEgressPolicy
+	incoming.Submission = existing.Submission
+	incoming.Evidence = existing.Evidence
+	incoming.PolicyObservedAt = existing.PolicyObservedAt
+	incoming.PolicyValidUntil = existing.PolicyValidUntil
+	return incoming
 }
 
 func persistProgramSnapshot(ctx context.Context, w snapshotWriter, snap adapter.ProgramSnapshot) error {

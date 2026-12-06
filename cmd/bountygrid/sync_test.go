@@ -98,6 +98,15 @@ func (w *fakeWriter) UpsertAccount(ctx context.Context, a domain.Account) error 
 	w.accounts = append(w.accounts, a)
 	return nil
 }
+func (w *fakeWriter) GetProgram(_ context.Context, id domain.ProgramID) (domain.Program, error) {
+	for _, p := range w.programs {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return domain.Program{}, postgres.ErrNotFound
+}
+
 func (w *fakeWriter) UpsertProgram(ctx context.Context, p domain.Program) error {
 	if w.err != nil {
 		return w.err
@@ -488,5 +497,50 @@ func TestExecuteSyncGrow(t *testing.T) {
 func TestParseSyncOptionsRejectsUnknownPlatform(t *testing.T) {
 	if _, err := parseSyncOptions([]string{"-platform", "unknown"}); err == nil {
 		t.Fatal("unknown platform should be rejected")
+	}
+}
+
+func TestPreserveProgramDetailKeepsScopedSnapshot(t *testing.T) {
+	existing := domain.Program{
+		ID: "vulbox/444", Platform: domain.PlatformVulbox, Name: "old", Type: domain.TypeEnterpriseSRC,
+		Scope: domain.Scope{
+			Visibility: domain.ScopePublic, Access: domain.ScopeAccessGranted, ContentsKnown: true,
+			Include: []domain.Asset{{ID: "a1", ProgramID: "vulbox/444", Value: "www.example.com", InScope: true}},
+		},
+		Eligibility: domain.EligibilityState{Decision: domain.Eligible},
+		Evidence:    []domain.EvidenceID{"ev-1"},
+	}
+	incoming := domain.Program{
+		ID: "vulbox/444", Platform: domain.PlatformVulbox, Name: "new", Type: domain.TypeEnterpriseSRC,
+		Scope: domain.Scope{Visibility: domain.ScopeUnknown, Access: domain.ScopeAccessUnknown},
+	}
+	merged := preserveProgramDetail(existing, incoming)
+	if merged.Name != "new" {
+		t.Fatalf("name = %s, want list freshness", merged.Name)
+	}
+	if merged.Scope.Access != domain.ScopeAccessGranted || len(merged.Scope.Include) != 1 {
+		t.Fatalf("scope downgraded: %+v", merged.Scope)
+	}
+	if len(merged.Evidence) != 1 || merged.Evidence[0] != "ev-1" {
+		t.Fatalf("evidence lost: %v", merged.Evidence)
+	}
+}
+
+func TestPersistProgramsDoesNotDowngradeExistingDetail(t *testing.T) {
+	w := &fakeWriter{programs: []domain.Program{{
+		ID: "vulbox/444", Platform: domain.PlatformVulbox, Name: "old", Type: domain.TypeEnterpriseSRC,
+		Scope: domain.Scope{Visibility: domain.ScopePublic, Access: domain.ScopeAccessGranted,
+			ContentsKnown: true, Include: []domain.Asset{{ID: "a1", ProgramID: "vulbox/444", Value: "www.example.com", InScope: true}}},
+	}}}
+	batch := adapter.ProgramBatch{Programs: []domain.Program{{
+		ID: "vulbox/444", Platform: domain.PlatformVulbox, Name: "new", Type: domain.TypeEnterpriseSRC,
+		Scope: domain.Scope{Visibility: domain.ScopeUnknown, Access: domain.ScopeAccessUnknown},
+	}}}
+	if err := persistPrograms(context.Background(), w, batch); err != nil {
+		t.Fatal(err)
+	}
+	last := w.programs[len(w.programs)-1]
+	if len(last.Scope.Include) != 1 || last.Scope.Access != domain.ScopeAccessGranted {
+		t.Fatalf("list sync downgraded scope: %+v", last.Scope)
 	}
 }
