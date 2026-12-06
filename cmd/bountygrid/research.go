@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ type researchOptions struct {
 	RulesFile      string
 	Workspace      string
 	RawDir         string
+	AllowLoopback  bool
 }
 
 func parseResearchOptions(args []string) (researchOptions, error) {
@@ -72,6 +74,7 @@ func parseResearchOptions(args []string) (researchOptions, error) {
 	fs.StringVar(&o.RulesFile, "rules", "", "optional JSON rule-set overlay")
 	fs.StringVar(&o.Workspace, "workspace", "", "directory root for file tools (os.Root-confined)")
 	fs.StringVar(&o.RawDir, "raw-dir", ".evidence", "root of already-captured redacted evidence from sync")
+	fs.BoolVar(&o.AllowLoopback, "allow-loopback", false, "TEST ONLY: allow the egress sandbox to reach 127.0.0.1")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -189,6 +192,30 @@ func containsTool(names []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func engagementHosts(program domain.Program, engagement *domain.EngagementAuthorization) []string {
+	seen := map[string]struct{}{}
+	var hosts []string
+	for _, id := range engagement.AssetIDs {
+		asset, _, ok := program.Scope.ResolveAsset(id)
+		if !ok {
+			continue
+		}
+		host := strings.TrimSpace(asset.Value)
+		if host == "" {
+			continue
+		}
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		hosts = append(hosts, host)
+	}
+	return hosts
 }
 
 func researchEvidenceIDs(program domain.Program, raw string) []domain.EvidenceID {
@@ -458,7 +485,12 @@ func runResearch(ctx context.Context, args []string) error {
 	engine := policy.NewEngineWithRules(rules)
 	auditStore := postgres.NewAuditStore(pool)
 	g := gateway.New(repo, engine, auditStore, postgres.NewPostgresApprovalLedger(pool))
-	h := harness.New(reg, g, auditStore, &harness.Sandbox{},
+	sandbox := &harness.Sandbox{}
+	if engagement != nil {
+		sandbox.AllowedHosts = engagementHosts(program, engagement)
+		sandbox.AllowLoopback = opts.AllowLoopback
+	}
+	h := harness.New(reg, g, auditStore, sandbox,
 		&harness.Budget{MaxCost: domain.Money{Amount: opts.BudgetCNY, Currency: "CNY"}})
 	h.SetReceiptStore(repo)
 	h.SetBroker(capability.NewMemoryBroker(

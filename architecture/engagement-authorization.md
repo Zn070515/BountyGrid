@@ -1,8 +1,9 @@
 # Engagement Authorization：受控主动测试
 
-> 状态：Phase A/B 已实现；真实资产上的 E2E 尚未演练。目标是在**操作者签署的、
-> 限资产/限方法/限速率**的 engagement 下允许模型提出主动测试；模型不能自行扩大
-> 授权，报告提交仍需单独的人工审批。`ACTIVE_HTTP` 默认仍是 `RequireHuman`。
+> 状态：Phase A/B/C 已实现并完成 GET 演练。本地 loopback 的 GET/POST 与证据落盘、
+> JLC 真实资产的 GET 均已跑通；真实 POST 与 finding/提交链路尚未演练。目标是
+> **操作者签署的、限资产/限方法/限速率**的 engagement；模型不能自行扩大授权，
+> 报告提交仍需单独的人工审批。`ACTIVE_HTTP` 默认仍是 `RequireHuman`。
 
 ## 1. 为什么需要新授权层
 
@@ -127,8 +128,11 @@ Engagement (operator) → model proposes http_request
 2. **Phase B（已完成）**：`http_request` 工具 + Egress grant + 请求/响应证据存储 +
    engagement 请求/RPS/body 上限；单元测试覆盖 GET/POST、预算、header、超时/路径。
    本地真实 server 的 E2E 尚未跑（需要 `-allow-loopback` 测试开关或独立本地 harness）。
-3. **Phase C**：research CLI 接入 engagement；真实 JLC 资产上小规模 rehearsal
-   （GET 1 次 + POST 1 次，人工核对）。
+3. **Phase C（已完成 GET 演练）**：research CLI 接入 engagement。本地 loopback
+   server 上 GET/POST 均成功并落 Evidence；真实 JLC 上对 `www.jlc.com/` 发出
+   1 次 GET，返回 200、响应按 64 KiB 截断并落 Evidence。真实 POST 未执行
+   （rehearsal engagement 只允许 GET）。期间修复了一个真实 bug：裸主机资产
+   `www.jlc.com` 被 `buildGrant` 误当成 URL 路径前缀，导致所有裸主机请求被拒。
 4. **Phase D**：finding/verification/human review 接线；`bountygrid submit
    -browser-submit` 先 rehearsal，再由操作者逐份 `-real-submit`。
 

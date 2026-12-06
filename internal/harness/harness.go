@@ -1304,7 +1304,10 @@ func buildGrant(decision domain.ActionDecision, req domain.ActionRequest, now ti
 		}
 	}
 	if target := strings.TrimSpace(g.AssetTarget); target != "" {
-		if u, err := url.Parse(target); err == nil && u.Path != "" && u.Path != "/" {
+		// Only a URL asset (scheme://host/path) pins a path. url.Parse treats a
+		// bare host as a path, which previously turned "www.example.com" into a
+		// bogus "/www.example.com" prefix and denied every request.
+		if u, err := url.Parse(target); err == nil && u.Host != "" && u.Path != "" && u.Path != "/" {
 			g.AllowedPathPrefixes = append(g.AllowedPathPrefixes, u.EscapedPath())
 		}
 	}

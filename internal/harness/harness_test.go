@@ -763,7 +763,9 @@ type durableReceipts struct{ *MemoryReceiptStore }
 
 func (durableReceipts) Durable() bool { return true }
 
-type durableRevocations struct{ *capability.MemoryRevocationRegistry }
+type durableRevocations struct {
+	*capability.MemoryRevocationRegistry
+}
 
 func (durableRevocations) Durable() bool { return true }
 
@@ -1279,5 +1281,21 @@ func TestBudgetReserveIsAtomic(t *testing.T) {
 	wg.Wait()
 	if ok != 1 {
 		t.Fatalf("reserved %d slots, want 1", ok)
+	}
+}
+
+func TestBareHostGrantAllowsPaths(t *testing.T) {
+	var g ExecutionGrant
+	g.AssetTarget = "www.jlc.com"
+	u, err := url.Parse("https://www.jlc.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.AllowsTarget(u); err != nil {
+		t.Fatalf("bare-host grant rejected a path: %v", err)
+	}
+	u2, _ := url.Parse("https://www.jlc.com/health")
+	if err := g.AllowsTarget(u2); err != nil {
+		t.Fatalf("bare-host grant rejected /health: %v", err)
 	}
 }
