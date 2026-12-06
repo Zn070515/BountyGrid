@@ -1002,6 +1002,16 @@ func (h *Harness) RequireProductionExecution() error {
 // reserved before execution; a retry replays the receipt instead of running the
 // tool again, and an execution whose audit write failed can be completed
 // without repeating the side effect.
+// RequiresReceipt reports whether the named tool declares a side effect that
+// needs an idempotency key. An unknown tool reports false; Execute rejects it.
+func (h *Harness) RequiresReceipt(toolName string) bool {
+	tool, err := h.registry.Get(toolName)
+	if err != nil {
+		return false
+	}
+	return tool.Spec().RequiresReceipt()
+}
+
 func (h *Harness) Execute(ctx context.Context, toolName string, in gateway.EvaluateInput) (domain.ActionDecision, ToolResult, error) {
 	tool, err := h.registry.Get(toolName)
 	if err != nil {
