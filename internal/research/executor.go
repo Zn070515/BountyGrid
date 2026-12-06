@@ -17,12 +17,13 @@ import (
 
 // HarnessExecutorConfig configures the ActionProposal -> harness bridge.
 type HarnessExecutorConfig struct {
-	Harness   *harness.Harness
-	Actor     domain.ActorRef
-	AccountID domain.AccountID
-	ProgramID domain.ProgramID
-	Purpose   string
-	Now       func() time.Time
+	Harness    *harness.Harness
+	Actor      domain.ActorRef
+	AccountID  domain.AccountID
+	ProgramID  domain.ProgramID
+	Purpose    string
+	Engagement *domain.EngagementAuthorization
+	Now        func() time.Time
 }
 
 // HarnessExecutor executes one proposal through the harness. It cannot
@@ -30,12 +31,13 @@ type HarnessExecutorConfig struct {
 // pre-execution Authorize check. It returns observations only, never facts or
 // verification.
 type HarnessExecutor struct {
-	harness   *harness.Harness
-	actor     domain.ActorRef
-	accountID domain.AccountID
-	programID domain.ProgramID
-	purpose   string
-	now       func() time.Time
+	harness    *harness.Harness
+	actor      domain.ActorRef
+	accountID  domain.AccountID
+	programID  domain.ProgramID
+	purpose    string
+	engagement *domain.EngagementAuthorization
+	now        func() time.Time
 }
 
 var _ reliability.Executor = (*HarnessExecutor)(nil)
@@ -49,7 +51,8 @@ func NewHarnessExecutor(cfg HarnessExecutorConfig) (*HarnessExecutor, error) {
 	}
 	return &HarnessExecutor{
 		harness: cfg.Harness, actor: cfg.Actor, accountID: cfg.AccountID,
-		programID: cfg.ProgramID, purpose: cfg.Purpose, now: cfg.Now,
+		programID: cfg.ProgramID, purpose: cfg.Purpose,
+		engagement: cfg.Engagement, now: cfg.Now,
 	}, nil
 }
 
@@ -71,7 +74,9 @@ func (e *HarnessExecutor) Execute(ctx context.Context, p reliability.ActionPropo
 		RequestedAt:    now,
 		IdempotencyKey: e.keyFor(p),
 	}
-	decision, result, err := e.harness.Execute(ctx, p.Tool, gateway.EvaluateInput{Request: req, Now: now})
+	decision, result, err := e.harness.Execute(ctx, p.Tool, gateway.EvaluateInput{
+		Request: req, Engagement: e.engagement, Now: now,
+	})
 	if err != nil {
 		class := failureClass(err)
 		content := "execution failed: " + class

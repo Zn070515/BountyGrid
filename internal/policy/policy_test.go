@@ -1239,3 +1239,63 @@ func TestZeroCapabilityEvaluatedAtIsStale(t *testing.T) {
 		t.Fatalf("decision = %s %v", d.Decision, d.Reasons)
 	}
 }
+
+func engagementFor(authAsset domain.AssetID) *domain.EngagementAuthorization {
+	return &domain.EngagementAuthorization{
+		ID: "eng/1", Operator: "operator", AccountID: "acc1", ProgramID: "p1",
+		AssetIDs:       []domain.AssetID{authAsset},
+		AllowedActions: []domain.Action{domain.ActionActiveHTTP},
+		AllowedMethods: []string{"GET"}, MaxRequests: 2, MaxRPS: 0.5,
+		MaxBodyBytes: 1024, ExpiresAt: testNow.Add(time.Hour),
+	}
+}
+
+func activeContext() (DecisionContext, *domain.Asset) {
+	prog := testProgram(domain.StatusRunning, domain.ScopePublic)
+	prog.Automation.ActiveHTTP = domain.CapUnknown
+	prog.Scope.Include = []domain.Asset{{ID: "a1", ProgramID: "p1", Value: "api.example.com", InScope: true}}
+	id := domain.AssetID("a1")
+	r := req(domain.ActionActiveHTTP)
+	r.AssetID = &id
+	r.Method = "GET"
+	asset := domain.Asset{ID: id, ProgramID: "p1", Value: "api.example.com", InScope: true}
+	return DecisionContext{
+		Request: r, Account: testAccount(true), Program: prog, Asset: &asset, Now: testNow,
+	}, &asset
+}
+
+func TestEngagementAllowsActiveHTTPUnderUnknownAutomation(t *testing.T) {
+	dc, _ := activeContext()
+	d, err := NewEngine().Decide(context.Background(), dc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Decision != domain.DecisionRequireMoreEvidence {
+		t.Fatalf("without engagement decision = %s", d.Decision)
+	}
+	dc.Engagement = engagementFor("a1")
+	d, err = NewEngine().Decide(context.Background(), dc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Decision != domain.DecisionAllow || d.EngagementID != "eng/1" || d.EngagementHash == "" {
+		t.Fatalf("with engagement decision = %+v", d)
+	}
+}
+
+func TestEngagementCannotOverrideForbiddenOrWrongAsset(t *testing.T) {
+	dc, _ := activeContext()
+	dc.Program.Automation.ActiveHTTP = domain.CapForbidden
+	dc.Engagement = engagementFor("a1")
+	d, _ := NewEngine().Decide(context.Background(), dc)
+	if d.Decision != domain.DecisionDeny || len(d.Reasons) == 0 || d.Reasons[0] != "AUTOMATION_FORBIDDEN" {
+		t.Fatalf("forbidden decision = %+v", d)
+	}
+
+	dc, _ = activeContext()
+	dc.Engagement = engagementFor("a2")
+	d, _ = NewEngine().Decide(context.Background(), dc)
+	if d.Decision != domain.DecisionDeny {
+		t.Fatalf("wrong-asset engagement decision = %+v", d)
+	}
+}

@@ -39,12 +39,14 @@ const (
 	TransportOfficialAPI        TransportKind = "OFFICIAL_API"
 	TransportBrowserPage        TransportKind = "BROWSER_PAGE"
 	TransportBrowserObservedAPI TransportKind = "BROWSER_OBSERVED_API"
+	TransportHTTPRequest        TransportKind = "HTTP_REQUEST"
 	TransportManualImport       TransportKind = "MANUAL_IMPORT"
 )
 
 func (t TransportKind) Valid() bool {
 	switch t {
-	case TransportOfficialAPI, TransportBrowserPage, TransportBrowserObservedAPI, TransportManualImport:
+	case TransportOfficialAPI, TransportBrowserPage, TransportBrowserObservedAPI,
+		TransportHTTPRequest, TransportManualImport:
 		return true
 	default:
 		return false

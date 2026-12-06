@@ -129,28 +129,35 @@ func (e EngagementAuthorization) Allows(action Action, method string, assetID *A
 		return fmt.Errorf("%w: action %s", ErrEngagementScope, action)
 	}
 	method = strings.ToUpper(strings.TrimSpace(method))
-	foundMethod := false
-	for _, m := range e.AllowedMethods {
-		if strings.ToUpper(strings.TrimSpace(m)) == method {
-			foundMethod = true
-			break
+	if action == ActionActiveHTTP {
+		if method == "" {
+			return fmt.Errorf("%w: method is required for ACTIVE_HTTP", ErrEngagementScope)
 		}
-	}
-	if !foundMethod {
-		return fmt.Errorf("%w: method %s", ErrEngagementScope, method)
-	}
-	if assetID == nil {
-		return fmt.Errorf("%w: asset is required", ErrEngagementScope)
-	}
-	if _, ok := func() (struct{}, bool) {
-		for _, id := range e.AssetIDs {
-			if id == *assetID {
-				return struct{}{}, true
+		foundMethod := false
+		for _, m := range e.AllowedMethods {
+			if strings.ToUpper(strings.TrimSpace(m)) == method {
+				foundMethod = true
+				break
 			}
 		}
-		return struct{}{}, false
-	}(); !ok {
-		return fmt.Errorf("%w: asset %s", ErrEngagementScope, *assetID)
+		if !foundMethod {
+			return fmt.Errorf("%w: method %s", ErrEngagementScope, method)
+		}
+		if assetID == nil {
+			return fmt.Errorf("%w: asset is required", ErrEngagementScope)
+		}
+	}
+	if assetID != nil {
+		found := false
+		for _, id := range e.AssetIDs {
+			if id == *assetID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("%w: asset %s", ErrEngagementScope, *assetID)
+		}
 	}
 	return nil
 }

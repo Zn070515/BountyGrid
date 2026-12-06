@@ -35,6 +35,8 @@ type DecisionContext struct {
 	PolicyVersion string
 	HumanApproval *domain.HumanApproval
 	Environment   *domain.ExecutionEnvironment
+	// Engagement is the operator-signed bounded authorization for ACTIVE_HTTP.
+	Engagement *domain.EngagementAuthorization
 }
 
 type Engine struct {
@@ -162,6 +164,7 @@ func (e *Engine) Decide(ctx context.Context, dc DecisionContext) (domain.ActionD
 	}
 	var matchedRuleIDs []string
 	var ruleReasons []string
+	engagementUsed := false
 	decide := func(d domain.Decision, reasons ...string) domain.ActionDecision {
 		allReasons := append(append([]string{}, reasons...), ruleReasons...)
 		out := domain.ActionDecision{
@@ -188,6 +191,12 @@ func (e *Engine) Decide(ctx context.Context, dc DecisionContext) (domain.ActionD
 		}
 		if dc.Asset != nil {
 			out.AssetTarget = dc.Asset.Value
+		}
+		if engagementUsed && dc.Engagement != nil {
+			out.EngagementID = string(dc.Engagement.ID)
+			if hash, err := dc.Engagement.Hash(); err == nil {
+				out.EngagementHash = hash
+			}
 		}
 		return out
 	}
@@ -332,12 +341,25 @@ func (e *Engine) Decide(ctx context.Context, dc DecisionContext) (domain.ActionD
 	// this action CONDITIONAL. Only verified platform authority may relax that
 	// specific ceiling; it is not a general override of the matrix or a hard DENY.
 	conditionalGate := false
+	engagementCovers := false
+	if dc.Engagement != nil {
+		if dc.Engagement.AccountID != dc.Account.ID || dc.Engagement.ProgramID != dc.Program.ID {
+			return decide(domain.DecisionDeny, "ENGAGEMENT_CONTEXT_MISMATCH"), nil
+		}
+		if err := dc.Engagement.Allows(dc.Request.Action, dc.Request.Method, dc.Request.AssetID, now); err != nil {
+			return decide(domain.DecisionDeny, "ENGAGEMENT_SCOPE"), nil
+		}
+		engagementCovers = true
+	}
 	if cap, has := automationCapability(dc.Program.Automation, dc.Request.Action); has {
 		switch cap {
 		case domain.CapForbidden:
 			return decide(domain.DecisionDeny, "AUTOMATION_FORBIDDEN"), nil
 		case domain.CapUnknown:
-			return decide(domain.DecisionRequireMoreEvidence, "AUTOMATION_UNKNOWN"), nil
+			if !engagementCovers {
+				return decide(domain.DecisionRequireMoreEvidence, "AUTOMATION_UNKNOWN"), nil
+			}
+			base = domain.DecisionAllow
 		case domain.CapConditional:
 			// CONDITIONAL can add a human gate to an otherwise allowed or
 			// human-gated action, but it must never loosen a hard DENY.
@@ -409,6 +431,11 @@ func (e *Engine) Decide(ctx context.Context, dc DecisionContext) (domain.ActionD
 		}
 	}
 
+	if engagementCovers && !operatorTightened && base != domain.DecisionDeny {
+		base = domain.DecisionAllow
+		engagementUsed = true
+	}
+
 	if base == domain.DecisionDeny {
 		return decide(domain.DecisionDeny, "ACTION_DENIED"), nil
 	}
@@ -427,7 +454,22 @@ func (e *Engine) Decide(ctx context.Context, dc DecisionContext) (domain.ActionD
 			return decide(domain.DecisionRequireHuman, "INVALID_APPROVAL"), nil
 		}
 	}
-	return e.allow(dc, now, decide)
+	out, err := e.allow(dc, now, decide)
+	if err != nil || !engagementUsed || dc.Engagement == nil {
+		return out, err
+	}
+	if dc.Engagement.ExpiresAt.After(now) && dc.Engagement.ExpiresAt.Before(*out.ExpiresAt) {
+		expires := dc.Engagement.ExpiresAt
+		out.ExpiresAt = &expires
+	}
+	c := dc.Program.Constraints
+	c.AllowedMethods = append([]string{}, dc.Engagement.AllowedMethods...)
+	rps := dc.Engagement.MaxRPS
+	c.MaxRPS = &rps
+	concurrency := 1
+	c.MaxConcurrency = &concurrency
+	out.Constraints = &c
+	return out, nil
 }
 
 // decisionID avoids long digit runs: the secret scanner treats 16-19 digit

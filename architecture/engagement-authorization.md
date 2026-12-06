@@ -1,8 +1,8 @@
 # Engagement Authorization：受控主动测试
 
-> 状态：设计，尚未实现网络能力。目标是在**操作者签署的、限资产/限方法/限速率**
-> 的 engagement 下允许模型提出主动测试；模型不能自行扩大授权，报告提交仍需
-> 单独的人工审批。`ACTIVE_HTTP` 默认仍是 `RequireHuman`。
+> 状态：Phase A/B 已实现；真实资产上的 E2E 尚未演练。目标是在**操作者签署的、
+> 限资产/限方法/限速率**的 engagement 下允许模型提出主动测试；模型不能自行扩大
+> 授权，报告提交仍需单独的人工审批。`ACTIVE_HTTP` 默认仍是 `RequireHuman`。
 
 ## 1. 为什么需要新授权层
 
@@ -122,10 +122,11 @@ Engagement (operator) → model proposes http_request
 
 ## 7. 实施阶段
 
-1. **Phase A（无网络）**：`domain.EngagementAuthorization` + 文件加载 + 哈希 +
-   `DecisionContext`/策略判定 + 审计；只有单元测试和 dry-run 计划，不开 Egress。
-2. **Phase B**：`http_request` 工具 + Egress grant + 证据存储 + broker 限速；
-   先在本地测试服务器上验证，不碰真实资产。
+1. **Phase A（已完成）**：`domain.EngagementAuthorization` + 哈希 +
+   `DecisionContext`/策略/`AuthorizeWith` 判定 + 审计 + reliability 多资产 allowlist。
+2. **Phase B（已完成）**：`http_request` 工具 + Egress grant + 请求/响应证据存储 +
+   engagement 请求/RPS/body 上限；单元测试覆盖 GET/POST、预算、header、超时/路径。
+   本地真实 server 的 E2E 尚未跑（需要 `-allow-loopback` 测试开关或独立本地 harness）。
 3. **Phase C**：research CLI 接入 engagement；真实 JLC 资产上小规模 rehearsal
    （GET 1 次 + POST 1 次，人工核对）。
 4. **Phase D**：finding/verification/human review 接线；`bountygrid submit

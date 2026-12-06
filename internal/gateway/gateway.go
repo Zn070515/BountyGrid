@@ -68,7 +68,10 @@ type EvaluateInput struct {
 	UsageToday    map[string]int64
 	BudgetSpent   *domain.Money
 	Environment   *domain.ExecutionEnvironment
-	Now           time.Time
+	// Engagement authorizes bounded ACTIVE_HTTP testing. It is never used for
+	// REPORT_SUBMIT or other human-only actions.
+	Engagement *domain.EngagementAuthorization
+	Now        time.Time
 }
 
 // AuthorizeInput carries freshly observed runtime state for the pre-execution
@@ -80,6 +83,7 @@ type AuthorizeInput struct {
 	UsageToday  map[string]int64
 	BudgetSpent *domain.Money
 	Environment *domain.ExecutionEnvironment
+	Engagement  *domain.EngagementAuthorization
 	Now         time.Time
 }
 
@@ -124,6 +128,7 @@ func (g *Gateway) Evaluate(ctx context.Context, in EvaluateInput) (domain.Action
 		Now:           now,
 		HumanApproval: in.HumanApproval,
 		Environment:   in.Environment,
+		Engagement:    in.Engagement,
 	})
 	if err != nil {
 		return domain.ActionDecision{}, err
@@ -190,6 +195,18 @@ func (g *Gateway) AuthorizeWith(ctx context.Context, id domain.DecisionID, ai Au
 	if env == nil {
 		env = d.Environment
 	}
+	if d.EngagementHash != "" {
+		if ai.Engagement == nil {
+			return fmt.Errorf("gateway: ACTIVE_HTTP decision %s requires an engagement authorization", id)
+		}
+		hash, herr := ai.Engagement.Hash()
+		if herr != nil || hash != d.EngagementHash {
+			return fmt.Errorf("gateway: decision %s is bound to a different engagement authorization", id)
+		}
+		if err := ai.Engagement.Allows(req.Action, req.Method, req.AssetID, now); err != nil {
+			return fmt.Errorf("gateway: decision %s engagement check: %w", id, err)
+		}
+	}
 	asset := resolveAsset(prog, req.AssetID)
 	fresh, err := g.engine.Decide(ctx, policy.DecisionContext{
 		Request:       req,
@@ -202,6 +219,7 @@ func (g *Gateway) AuthorizeWith(ctx context.Context, id domain.DecisionID, ai Au
 		Now:           now,
 		HumanApproval: d.HumanApproval,
 		Environment:   env,
+		Engagement:    ai.Engagement,
 	})
 	if err != nil {
 		return fmt.Errorf("gateway: re-evaluate decision %s: %w", id, err)
