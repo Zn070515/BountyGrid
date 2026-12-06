@@ -180,6 +180,15 @@ func loadOrCreateResearchSession(store reliability.SessionStore, opts researchOp
 	return session, nil
 }
 
+func containsTool(names []string, want string) bool {
+	for _, name := range names {
+		if name == want {
+			return true
+		}
+	}
+	return false
+}
+
 func researchEvidenceIDs(program domain.Program, raw string) []domain.EvidenceID {
 	seen := make(map[domain.EvidenceID]struct{})
 	var out []domain.EvidenceID
@@ -237,6 +246,33 @@ func (s *staticPromotionSource) Verification(context.Context, reliability.Action
 	}
 	s.used = true
 	return s.verification, true, nil
+}
+
+// prefetchAssetList executes the local read-only asset inventory through the
+// normal Action Gateway before the loop, so the planner sees the program's
+// authoritative assets from the first step. DENY is not fatal: the loop can
+// still work from stored evidence.
+func prefetchAssetList(ctx context.Context, h *harness.Harness, session *reliability.ResearchSession, authz reliability.Authorization, programID domain.ProgramID, now time.Time) error {
+	req := domain.ActionRequest{
+		ID:        reliability.StableID("prefetch", session.ID, string(programID), now.Format(time.RFC3339Nano)),
+		Actor:     domain.ActorRef{Kind: domain.ActorHarness, ID: "research-prefetch"},
+		AccountID: authz.AccountID, ProgramID: programID,
+		Action: domain.ActionReadScope, Parameters: []byte(`{}`),
+		Purpose: "research", RequestedAt: now,
+	}
+	decision, result, err := h.Execute(ctx, "list_assets", gateway.EvaluateInput{Request: req, Now: now})
+	if err != nil {
+		var denied harness.DeniedError
+		if errors.As(err, &denied) {
+			return nil
+		}
+		return err
+	}
+	if decision.Decision != domain.DecisionAllow {
+		return nil
+	}
+	obs := reliability.NewObservation("list_assets", []byte(`{}`), result.Output, result.Output, result.Evidence, now)
+	return session.AddObservation(obs)
 }
 
 type researchOutput struct {
@@ -302,14 +338,6 @@ func runResearch(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	proposer, err := reliability.NewModelProposer(reliability.ModelProposerConfig{
-		Router: router, ProgramID: programID, MaxTokens: opts.ModelMaxTokens,
-		Tools: []string{"view_rules", "read_scope", "report_draft"},
-	})
-	if err != nil {
-		return err
-	}
-
 	rules, err := loadOptionalRules(opts.RulesFile)
 	if err != nil {
 		return err
@@ -347,6 +375,26 @@ func runResearch(ctx context.Context, args []string) error {
 	}); err != nil {
 		return err
 	}
+	toolNames := []string{"view_rules", "read_scope", "report_draft"}
+	if assetTool, err := research.NewProgramAssetTool(program, 200); err == nil {
+		if err := reg.Register(assetTool); err != nil {
+			return err
+		}
+		toolNames = append(toolNames, "list_assets")
+	}
+	proposer, err := reliability.NewModelProposer(reliability.ModelProposerConfig{
+		Router: router, ProgramID: programID, MaxTokens: opts.ModelMaxTokens,
+		Tools: toolNames,
+		ToolDescriptions: map[string]string{
+			"read_scope":   "read a stored scope evidence record",
+			"view_rules":   "read a stored rules/policy evidence record",
+			"list_assets":  "list the authoritative in-scope assets; no network request",
+			"report_draft": "produce a local report draft",
+		},
+	})
+	if err != nil {
+		return err
+	}
 	engine := policy.NewEngineWithRules(rules)
 	auditStore := postgres.NewAuditStore(pool)
 	g := gateway.New(repo, engine, auditStore, postgres.NewPostgresApprovalLedger(pool))
@@ -369,6 +417,11 @@ func runResearch(ctx context.Context, args []string) error {
 		defer func() { _ = h.Close() }()
 	}
 
+	if containsTool(toolNames, "list_assets") {
+		if err := prefetchAssetList(ctx, h, session, authz, programID, time.Now().UTC()); err != nil {
+			return fmt.Errorf("research: prefetch assets: %w", err)
+		}
+	}
 	executor, err := research.NewHarnessExecutor(research.HarnessExecutorConfig{
 		Harness: h, Actor: domain.ActorRef{Kind: domain.ActorHarness, ID: "research-worker"},
 		AccountID: authz.AccountID, ProgramID: programID, Purpose: "research",

@@ -42,7 +42,10 @@ func TestModelProposerRequestAndParse(t *testing.T) {
 		Content: `{"proposals":[{"action":"READ_SCOPE","tool":"read_scope","parameters":{"program":"p"},"rationale":"inspect","expected_observation":"scope","confidence":0.8,"estimated_cost":1}]}`,
 		Usage:   model.Usage{InputTokens: 120, OutputTokens: 40},
 	}}
-	p, err := NewModelProposer(ModelProposerConfig{Router: router, Tools: []string{"read_scope"}})
+	p, err := NewModelProposer(ModelProposerConfig{
+		Router: router, Tools: []string{"read_scope"},
+		ToolDescriptions: map[string]string{"read_scope": "read a stored scope record"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +71,7 @@ func TestModelProposerRequestAndParse(t *testing.T) {
 		t.Fatalf("data class = %q, want SENSITIVE default", req.DataClass)
 	}
 	body := req.Input[0].Content + "\n" + req.Input[1].Content
-	for _, want := range []string{"CONTEXT-BODY", "READ_SCOPE", "read_scope"} {
+	for _, want := range []string{"CONTEXT-BODY", "READ_SCOPE", "read_scope (read a stored scope record)"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("prompt missing %q: %s", want, body)
 		}
